@@ -219,8 +219,10 @@ run_phase() {
   # The sandbox is permanently bound to the baked tick path; stop it before we
   # move/re-clone under it so the container is not holding the old tree. Its
   # output is discarded (not folded into the log) so nothing it prints can be
-  # mistaken for the agent transcript we grep later.
-  if ! sbx stop --name "$sandbox_name" >/dev/null 2>&1; then
+  # mistaken for the agent transcript we grep later. Verified shape
+  # (docs/cli-shapes.md): `sbx stop SANDBOX` takes the sandbox as a positional —
+  # there is no --name flag on `sbx stop` (unlike `sbx run`).
+  if ! sbx stop "$sandbox_name" >/dev/null 2>&1; then
     echo "sbx stop returned non-zero (sandbox may not exist yet)" >>"$log"
   fi
 
@@ -278,10 +280,13 @@ run_phase() {
   agent_argv=("${WC_AGENT_ARGV[@]}")
 
   # --- run the agent, re-attached to the phase's named sandbox --------------
-  # The transcript is captured to a sidecar (never folded into the log) so the
-  # agent's own LOOP_STATUS lines cannot be confused with the engine's single
-  # terminal one. The agent's exit code is recorded but never decides the tick:
-  # the outcome comes from the transcript tail.
+  # `sbx run --name <sandbox> -- <agent argv>` is the verified re-attach shape
+  # (docs/cli-shapes.md): the agent is read from the sandbox spec, so only --name
+  # and the post-`--` agent argv are passed. The transcript is captured to a
+  # sidecar (never folded into the log) so the agent's own LOOP_STATUS lines
+  # cannot be confused with the engine's single terminal one. The agent's exit
+  # code is recorded but never decides the tick: the outcome comes from the
+  # transcript tail.
   transcript="${log%.log}.transcript"
   echo "running $agent in sandbox $sandbox_name (transcript: $transcript)" >>"$log"
   set +e
