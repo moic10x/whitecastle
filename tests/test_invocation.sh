@@ -18,14 +18,8 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=tests/lib/framework.sh
 . "$DIR/lib/framework.sh"
 
-WC_LOOP="$WC_REPO_ROOT/.whitecastle/loop.sh"
-
-logdir() { echo "$HOME/.whitecastle/testrepo/logs"; }
-run_loop() { bash "$WC_LOOP" "$@"; }
-
-phase_log() {
-  find "$(logdir)" -name "*-$1.log" 2>/dev/null | sort | tail -n 1
-}
+# run_loop, logdir, phase_log (harness.sh) and assert_one_loop_status /
+# assert_dir_exists (assert.sh) are shared across test files.
 
 # Point the engine at a real fixture repo and mark the phase's queue non-empty so
 # the tick reaches the clone + dispatch path. The scripted `sbx` stdout is the
@@ -36,13 +30,6 @@ prime_dispatch() {
   printf '1\n' | wc_stub_stdout gh
   printf '%s' "$2" | wc_stub_stdout sbx
 }
-
-assert_one_loop_status() {
-  n="$(grep -c 'LOOP_STATUS:' "$1" || true)"
-  assert_eq "$n" "1" "expected exactly one LOOP_STATUS line in $1"
-}
-
-assert_dir_exists() { [ -d "$1" ] || wc_fail "expected directory: $1 ${2:-}"; }
 
 # ============================================================================
 # Prompt rendering
@@ -158,6 +145,19 @@ tc_no_model_pin_omits_flag() {
   assert_not_contains "$(wc_journal)" "--model" "no pin => no model flag"
 }
 
+# An agent the per-agent table does not know ends the tick BLOCKED and dispatches
+# nothing (the argv builder in the lib returns non-zero for an unknown agent).
+tc_unknown_agent_blocks_the_tick() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config IMPLEMENT_AGENT "gpt5"
+  run_loop implement >/dev/null 2>&1
+  log="$(phase_log implement)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: BLOCKED"
+  assert_contains "$(tail -n 1 "$log")" "unknown agent" "names the offending agent"
+  assert_one_loop_status "$log"
+  assert_not_contains "$(wc_journal)" "sbx run" "an unknown agent is never dispatched"
+}
+
 # The agent runs against the freshly prepared clone (dispatch follows the clone).
 tc_dispatch_follows_fresh_clone() {
   prime_dispatch implement "LOOP_STATUS: DONE"
@@ -226,6 +226,17 @@ tc_tokens_claude_scripted() {
   prime_dispatch implement $'{"type":"result","usage":{"input_tokens":8321}}\nLOOP_STATUS: DONE'
   run_loop implement >/dev/null 2>&1
   assert_contains "$(cat "$(phase_log implement)")" "LOOP_TOKENS: 8321"
+}
+
+# Token extraction is strictly per-agent-CLI: prose that merely mentions "tokens"
+# with a number, in a shape the configured CLI does not itself emit, must NOT be
+# scraped (the old generic any-CLI fallback is gone) -> UNKNOWN.
+tc_tokens_prose_is_not_scraped() {
+  prime_dispatch implement $'used a lot of tokens today: 999999\nLOOP_STATUS: DONE'
+  run_loop implement >/dev/null 2>&1
+  log="$(cat "$(phase_log implement)")"
+  assert_contains "$log" "LOOP_TOKENS: UNKNOWN" "no generic fallback captures prose numbers"
+  assert_not_contains "$log" "999999" "arbitrary transcript numbers are never taken as tokens"
 }
 
 # Absent usage -> UNKNOWN, and it does not disturb the tick's status.

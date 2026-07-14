@@ -17,32 +17,11 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=tests/lib/framework.sh
 . "$DIR/lib/framework.sh"
 
-WC_LOOP="$WC_REPO_ROOT/.whitecastle/loop.sh"
-
+# run_loop, logdir, phase_log (harness.sh) and assert_dir_exists / assert_no_dir /
+# assert_one_loop_status (assert.sh) are shared. These two are lifecycle-local.
 # Config uses REPO_SLUG=testrepo, so paths derive from it.
-logdir() { echo "$HOME/.whitecastle/testrepo/logs"; }
 lockdir() { echo "${TMPDIR%/}/whitecastle-testrepo-$1.lock"; }
 tickpath() { echo "$HOME/loops/testrepo-$1"; }
-
-run_loop() { bash "$WC_LOOP" "$@"; }
-
-# Find the single log for a phase (newest wins if a test runs twice).
-phase_log() {
-  find "$(logdir)" -name "*-$1.log" 2>/dev/null | sort | tail -n 1
-}
-
-assert_no_dir() {
-  [ ! -e "$1" ] || wc_fail "expected path to be absent: $1 ${2:-}"
-}
-
-assert_dir_exists() {
-  [ -d "$1" ] || wc_fail "expected directory to exist: $1 ${2:-}"
-}
-
-assert_one_loop_status() {
-  n="$(grep -c 'LOOP_STATUS:' "$1" || true)"
-  assert_eq "$n" "1" "expected exactly one LOOP_STATUS line in $1"
-}
 
 # --- empty-queue gate --------------------------------------------------------
 

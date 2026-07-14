@@ -52,42 +52,28 @@ engine_path="$wc_here/loop.sh"
 example_path="$wc_here/config.example"
 config_path="$wc_here/config"
 
+# shellcheck source=.whitecastle/lib.sh
+. "$wc_here/lib.sh"
+
 # --- config ------------------------------------------------------------------
 # $WC_CONFIG names the target repo's config (default: the `config` installed
-# beside this script). It is NOT sourced at load time: on a fresh install the
-# file does not exist yet — the wizard creates it from config.example before any
-# state is built (ensure_config), and the engine/clock read it thereafter. There
-# is deliberately no config.example fallback: an installation runs against its
-# own repo's values, never the packaged the target repo example.
-WC_CONFIG="${WC_CONFIG:-$config_path}"
+# beside this script — set by the shared lib). It is NOT sourced at load time: on
+# a fresh install the file does not exist yet — the wizard creates it from
+# config.example before any state is built (ensure_config), and the engine/clock
+# read it thereafter. There is deliberately no config.example fallback: an
+# installation runs against its own repo's values, never the packaged the target repo
+# example.
 
 # launchd StartInterval default: fire a trigger every 30 minutes.
 DEFAULT_CADENCE=1800
 
-# Load $WC_CONFIG (if present) and derive every config-dependent path. Tolerant
-# of an absent/unreadable config so doctor can report it instead of dying under
-# set -e; sets config_present accordingly. Safe to call more than once.
+# Load $WC_CONFIG (if present) via the shared lib — which sets WC_CONFIG_OK and
+# every config-derived value (repo, prefixes, agents, paths) single-sourced with
+# loop.sh — then add the launchd-specific derivations the wizard/doctor need.
+# Tolerant of an absent/unreadable config so doctor can report it instead of
+# dying under set -e. Safe to call more than once.
 load_config() {
-  config_present=0
-  if [ -f "$WC_CONFIG" ] && [ -r "$WC_CONFIG" ]; then
-    set +e
-    # shellcheck source=/dev/null
-    . "$WC_CONFIG"
-    lc_rc=$?
-    set -e
-    [ "$lc_rc" -eq 0 ] && config_present=1
-  fi
-
-  repo="${REPO_SLUG:-whitecastle}"
-  label_prefix="${LABEL_PREFIX:-AFK}"
-  branch_prefix="${BRANCH_PREFIX:-afk}"
-  repo_url="${REPO_URL:-}"
-  implement_agent="${IMPLEMENT_AGENT:-claude}"
-  review_agent="${REVIEW_AGENT:-codex}"
-
-  loops_dir="$HOME/loops"
-  base_clone="$loops_dir/$repo-base"
-  log_dir="$HOME/.whitecastle/$repo/logs"
+  wc_load_config
   launch_agents_dir="$HOME/Library/LaunchAgents"
   clock_label="com.whitecastle.$repo"
   plist_path="$launch_agents_dir/$clock_label.plist"
@@ -126,37 +112,9 @@ pause() {
   fi
 }
 
-# --- phase derivations (kept in lockstep with loop.sh) -----------------------
-tick_path_for() { printf '%s' "$loops_dir/$repo-$1"; }
-sandbox_for() { printf '%s' "$repo-$branch_prefix-$1"; }
-
-agent_for() {
-  case "$1" in
-    implement) printf '%s' "$implement_agent" ;;
-    review) printf '%s' "$review_agent" ;;
-  esac
-}
-
-# The credential file each agent CLI leaves in the sandbox after an interactive
-# login. Deliberately single-quoted: $HOME must expand inside the container when
-# the auth check runs there, not on the host.
-credfile_for() {
-  # shellcheck disable=SC2016  # $HOME is intentionally literal: expanded in-container
-  case "$1" in
-    claude) printf '%s' '$HOME/.claude/.credentials.json' ;;
-    codex) printf '%s' '$HOME/.codex/auth.json' ;;
-    *) printf '%s' '$HOME/.config/'"$1" ;;
-  esac
-}
-
-# owner/name from a clone URL, for `gh --repo`. Tolerates a trailing .git and any
-# scheme; when it cannot tell, it echoes the input so gh reports the real error.
-repo_nwo_from_url() {
-  u="${1%.git}"
-  u="${u#*://}"     # drop scheme://
-  case "$u" in */*) u="${u#*/}" ;; esac   # drop host
-  printf '%s' "$u" | awk -F/ 'NF>=2{print $(NF-1)"/"$NF; next}{print $NF}'
-}
+# Phase derivations (tick_path_for / sandbox_for / agent_for / model_for), the
+# per-agent credential file (via wc_agent ... credfile), and repo_nwo_from_url
+# all live in lib.sh — single-sourced with loop.sh, no hand-kept lockstep.
 
 # =============================================================================
 # Wizard
@@ -285,14 +243,14 @@ handle_coding_standards() {
   found="${found# }"
 
   if [ -f "$canonical" ]; then
-    warn "  FLAG: $canonical already exists — the review phase uses it as-is."
-    warn "        White Castle will not generate or modify standards content; resolve any redundancy yourself."
+    warn "  FLAG: redundancy — $canonical exists at the repo root, but the loop reads ONLY the .whitecastle/ copy; a root standards file is not used by the review phase."
+    warn "        White Castle will not generate or modify standards content; put the standards you want reviewed in .whitecastle/CODING_STANDARDS.md and resolve any redundancy yourself."
     if [ "$found" != "CODING_STANDARDS.md" ]; then
       warn "        other standards-like files present: $found"
     fi
   elif [ -n "$found" ]; then
-    warn "  FLAG: coding-standards redundancy — found [$found] but the review phase references CODING_STANDARDS.md."
-    warn "        Reconcile these (rename/point one to CODING_STANDARDS.md) so the loop reads the intended file; not creating a placeholder."
+    warn "  FLAG: coding-standards redundancy — found [$found] at the repo root, but the loop reads ONLY .whitecastle/CODING_STANDARDS.md; root standards files are not used by the review phase."
+    warn "        Copy the standards you want enforced into .whitecastle/CODING_STANDARDS.md; not creating a placeholder."
   else
     cat >"$canonical" <<'EOF'
 # Coding standards
@@ -304,17 +262,8 @@ EOF
   fi
 }
 
-ensure_base_clone() {
-  mkdir -p "$loops_dir"
-  if [ -d "$base_clone/.git" ]; then
-    say "  base clone exists; fetching"
-    git -C "$base_clone" fetch --prune origin >/dev/null 2>&1 \
-      || warn "  base fetch failed (continuing with cached base)"
-  else
-    say "  cloning fetch-only base -> $base_clone"
-    git clone "$repo_url" "$base_clone" >/dev/null 2>&1
-  fi
-}
+# (ensure_base_clone lives in lib.sh — the guarded-move create + fetch shared
+# with loop.sh. The wizard passes /dev/null since it narrates its own progress.)
 
 ensure_tick_path() {
   phase="$1"
@@ -347,7 +296,7 @@ login_and_verify() {
   phase="$1"
   sbx_name="$(sandbox_for "$phase")"
   agent="$(agent_for "$phase")"
-  cred="$(credfile_for "$agent")"
+  cred="$(wc_agent "$agent" credfile)"
 
   say ""
   say "  [$phase] sandbox: $sbx_name (agent: $agent)"
@@ -490,7 +439,8 @@ wizard() {
   say ""
 
   say "== filesystem layout =="
-  ensure_base_clone
+  say "  ensuring fetch-only base clone -> $base_clone"
+  ensure_base_clone /dev/null
   ensure_tick_path implement
   ensure_tick_path review
   say ""
@@ -540,7 +490,7 @@ doctor_check() {
 
 # Read-only: report config presence and required values, tallying problems.
 doctor_config() {
-  if [ "$config_present" -ne 1 ]; then
+  if [ "$WC_CONFIG_OK" -ne 1 ]; then
     warn "  FAIL config missing or unreadable ($WC_CONFIG) — run setup"
     problems=$((problems + 1))
     return 0
@@ -601,7 +551,7 @@ doctor() {
   for phase in implement review; do
     sbx_name="$(sandbox_for "$phase")"
     agent="$(agent_for "$phase")"
-    cred="$(credfile_for "$agent")"
+    cred="$(wc_agent "$agent" credfile)"
     doctor_check "$phase sandbox: $agent auth in $sbx_name" \
       sbx run --name "$sbx_name" -- sh -c "test -f $cred"
     doctor_check "$phase sandbox: gh auth in $sbx_name" \
@@ -647,20 +597,27 @@ White Castle setup
 Usage:
   $0            run the setup wizard (prereqs -> layout -> sandboxes ->
                 logins -> labels -> clock)
+  $0 wizard     same as no argument (the canonical wizard entry point)
   $0 doctor     re-run every verification read-only and report per-phase
                 LOOP_STATUS
   $0 help       show this help
 
 Config is read from \$WC_CONFIG (default: $config_path); the wizard creates it
-from config.example on first run. Non-interactive: set WC_ASSUME_YES=1 (and
-optionally WC_CLOCK / WC_CADENCE).
+from config.example on first run.
+
+Environment overrides (mainly for non-interactive / scripted runs):
+  WC_ASSUME_YES=1        take every default instead of prompting
+  WC_CLOCK=<type>        clock to install: launchd | routine | manual
+  WC_CADENCE=<seconds>   launchd trigger interval (default $DEFAULT_CADENCE)
 EOF
 }
 
 main() {
+  # One canonical wizard entry point: the default (no argument) and the explicit
+  # `wizard`. The former `setup`/`install` aliases were undocumented and are gone.
   cmd="${1:-wizard}"
   case "$cmd" in
-    wizard | setup | install) wizard ;;
+    wizard) wizard ;;
     doctor) doctor ;;
     help | -h | --help) usage ;;
     *)

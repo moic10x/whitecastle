@@ -24,6 +24,22 @@ WC_TESTS_DIR="$(cd "$WC_LIB_DIR/.." && pwd)"
 WC_REPO_ROOT="$(cd "$WC_TESTS_DIR/.." && pwd)"
 WC_STUBS_SRC="$WC_TESTS_DIR/stubs"
 
+# The installed engine under test. Test config uses REPO_SLUG=testrepo, so every
+# derived path below follows from that slug.
+WC_LOOP="$WC_REPO_ROOT/.whitecastle/loop.sh"
+
+# --- shared black-box helpers (used across test files) -----------------------
+# Run the engine as a child process with the test's arguments.
+run_loop() { bash "$WC_LOOP" "$@"; }
+
+# The per-target-repo log directory in the throwaway $HOME.
+logdir() { echo "$HOME/.whitecastle/testrepo/logs"; }
+
+# The single log for a phase (newest wins if a test runs the phase twice).
+phase_log() {
+  find "$(logdir)" -name "*-$1.log" 2>/dev/null | sort | tail -n 1
+}
+
 # Build a fresh hermetic world and export its coordinates. Call once per test,
 # ideally inside a subshell so the exports die with the test.
 wc_setup_env() {
