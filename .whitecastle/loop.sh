@@ -218,7 +218,17 @@ run_phase() {
   echo "queue has $queue_count $label_prefix:$phase item(s)" >>"$log"
 
   # --- non-empty queue: stand up a fresh clone ------------------------------
+  # A base-clone origin mismatch is a slug collision with another installation
+  # (issue #11): end the tick BLOCKED (loud, logged) rather than fetch/serve the
+  # other repo's code, and stand up no sandbox or tick clone.
+  set +e
   ensure_base_clone "$log"
+  ebc_rc=$?
+  set -e
+  if [ "$ebc_rc" -ne 0 ]; then
+    log_status BLOCKED "base clone $base_clone belongs to a different repo — slug '$repo_slug' collides with another installation; set a unique REPO_SLUG (see log)"
+    return 0
+  fi
 
   # The sandbox is permanently bound to the baked tick path; stop it before we
   # move/re-clone under it so the container is not holding the old tree. Its
@@ -234,7 +244,10 @@ run_phase() {
   if [ -e "$tick_path" ]; then
     if tree_is_dirty "$tick_path"; then
       mkdir -p "$quarantine_dir"
-      q="$quarantine_dir/$ts-$phase"
+      # Slug-namespaced so two repos quarantining the same phase in the same
+      # second cannot collide (mv onto an existing dir nests trees) and an
+      # operator can tell which repo a quarantined tree came from (issue #11).
+      q="$quarantine_dir/$repo_slug-$ts-$phase"
       mv "$tick_path" "$q"
       echo "quarantined dirty tick path to $q" >>"$log"
     else

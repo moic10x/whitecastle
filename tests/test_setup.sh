@@ -364,6 +364,52 @@ tc_doctor_flags_blank_required_config_value() {
   assert_contains "$out" "VERIFY_BASELINE" "names the blank value"
 }
 
+# --- slug collision guard: wizard refuses a colliding base clone (issue #11) --
+
+# When ~/loops/<slug>-base already exists pointing at a DIFFERENT repo, two
+# installations have collided on one slug. The wizard must refuse to build state,
+# naming BOTH URLs (this install's and the existing clone's), and mutate nothing.
+tc_wizard_refuses_colliding_base_clone() {
+  url_a="$(wc_make_fixture_repo repoA)"
+  url_b="$(wc_make_fixture_repo repoB)"
+  wc_set_config REPO_URL "$url_b"
+  # Seed a colliding base clone from repo A under this slug.
+  mkdir -p "$HOME/loops"
+  git clone -q "$url_a" "$(base_clone)"
+  setup="$(wc_install_payload)"
+
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  rc=$?
+  set -e
+
+  [ "$rc" -ne 0 ] || wc_fail "a colliding base clone must stop the wizard"
+  assert_contains "$out" "$url_a" "error names the existing clone's origin"
+  assert_contains "$out" "$url_b" "error names this install's REPO_URL"
+  # Builds no further state.
+  assert_no_dir "$(tickpath implement)" "no tick path when base clone collides"
+  assert_not_contains "$(wc_journal)" "sbx create" "no sandbox when base clone collides"
+  assert_not_contains "$(wc_journal)" "gh label create" "no labels when base clone collides"
+  [ ! -f "$(plist)" ] || wc_fail "no clock when base clone collides"
+  # The colliding clone is left byte-for-byte (still points at repo A).
+  assert_eq "$(git -C "$(base_clone)" remote get-url origin)" "$url_a" "existing clone left untouched"
+}
+
+# The reverse: a base clone whose origin matches this install's REPO_URL is not a
+# collision — the wizard proceeds through to the clock as usual.
+tc_wizard_matching_base_clone_proceeds() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  mkdir -p "$HOME/loops"
+  git clone -q "$url" "$(base_clone)"   # origin already matches
+  setup="$(wc_install_payload)"
+
+  WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
+
+  assert_dir_exists "$(tickpath implement)/.git" "matching base clone proceeds to tick paths"
+  assert_file_exists "$(plist)" "matching base clone proceeds to the clock"
+}
+
 # --- dispatch ----------------------------------------------------------------
 
 tc_unknown_subcommand_is_rejected() {
