@@ -16,3 +16,9 @@ REPO_URL="https://github.com/OWNER/REPO"
 # BRANCH_PREFIX drives afk/<n>-slug branches. Both are configurable.
 LABEL_PREFIX="AFK"
 BRANCH_PREFIX="afk"
+
+# Per-phase agent CLI (claude|codex). The setup wizard bakes each into its phase's
+# loop sandbox (`sbx create --name <sbx> <agent> <tick-path>`) and verifies that
+# agent's credentials inside the sandbox; the engine invokes it at tick time.
+IMPLEMENT_AGENT="claude"
+REVIEW_AGENT="codex"

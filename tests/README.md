@@ -45,6 +45,16 @@ wc_stub_exit gh 3                        # gh's next exit code
 assert_journal_contains "gh issue list --label AFK:implement"
 ```
 
+## Installing the payload into a throwaway target
+
+`wc_install_payload [target]` copies `.whitecastle/` into `<target>/.whitecastle`
+(default `$HOME/target`), exactly as `cp -R whitecastle/.whitecastle <target>/`
+would at install time, and prints the installed `setup.sh` path. Because
+`setup.sh` resolves the target repo root and engine path from its own location,
+this lets wizard/doctor tests run against a real installed layout inside the
+hermetic `$HOME` — coding-standards placeholders and plists land in the temp
+world, never the real repo.
+
 ## Real git fixtures
 
 `wc_make_fixture_repo <name>` creates a real bare repo with a `file://` remote
