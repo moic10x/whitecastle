@@ -131,6 +131,21 @@ tc_missing_config_blocks_both_phases() {
   done
 }
 
+# A bogus phase under a missing config must fail as loudly as it does under a
+# valid config: non-zero exit and a stderr message, never a silent exit-0 death.
+tc_missing_config_unknown_phase_is_rejected() {
+  set +e
+  err="$(WC_CONFIG="$WC_ROOT/absent-config" bash "$WC_LOOP" bogus 2>&1 >/dev/null)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "unknown phase with missing config must exit non-zero"
+  assert_contains "$err" "unknown phase" "unknown phase must be reported on stderr"
+  # No tick log for a rejected phase (inline substitution so a missing log dir's
+  # non-zero find under set -o pipefail can't abort the test).
+  assert_eq "$(find "$HOME/.whitecastle/logs" -name '*-bogus.log' 2>/dev/null | sort | tail -n 1)" \
+    "" "a bogus phase writes no tick log"
+}
+
 # --- gate failure ------------------------------------------------------------
 
 # gh error (auth loss / network) -> BLOCKED, never a silent pass-through, and no
