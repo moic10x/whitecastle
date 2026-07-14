@@ -1,0 +1,12 @@
+# White Castle payload config — copy to `config` and edit per target repo.
+#
+# This is the minimal seed for the issue #2 skeleton. Later tickets grow it
+# (agents, models, verify commands, real repo URL). Sourced by loop.sh as shell.
+
+# Short slug used in paths and log directories (e.g. ~/.whitecastle/<REPO_SLUG>/).
+REPO_SLUG="whitecastle"
+
+# GitHub-visible brand. LABEL_PREFIX drives AFK:implement / AFK:review / AFK:blocked;
+# BRANCH_PREFIX drives afk/<n>-slug branches. Both are configurable.
+LABEL_PREFIX="AFK"
+BRANCH_PREFIX="afk"

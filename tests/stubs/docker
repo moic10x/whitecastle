@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#
+# Journaling stub for `docker`. Records argv and emits scripted output only.
+# Prepended to PATH by the test harness so payload scripts can never reach the
+# real `docker`. See _stub_lib.sh.
+set -euo pipefail
+# shellcheck source=tests/stubs/_stub_lib.sh
+. "$(dirname "$0")/_stub_lib.sh"
+stub_record_and_respond docker "$@"
