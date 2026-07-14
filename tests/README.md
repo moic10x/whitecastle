@@ -49,10 +49,12 @@ assert_journal_contains "gh issue list --label AFK:implement"
 
 `wc_make_fixture_repo <name>` creates a real bare repo with a `file://` remote
 seeded with one commit on `main`, and prints its URL — for exercising clone/fetch
-logic against real git.
+logic against real git. Point the engine at it with `wc_set_config REPO_URL
+"$url"`, which appends an override to the active `WC_CONFIG` (later assignment
+wins when `loop.sh` sources it).
 
 ## Writing a test file
 
 Define `tc_*` functions and call `wc_run_file` at the bottom (see
-`test_harness.sh` / `test_skeleton.sh`). Each `tc_*` runs in its own subshell
+`test_harness.sh` / `test_lifecycle.sh`). Each `tc_*` runs in its own subshell
 with a fresh hermetic world. Assertions live in `tests/lib/assert.sh`.

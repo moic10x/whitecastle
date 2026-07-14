@@ -51,14 +51,22 @@ wc_teardown_env() {
   fi
 }
 
-# A minimal test config matching the skeleton's needs. Later tickets extend this
-# in lockstep with config.example.
+# A minimal test config, kept in lockstep with config.example. REPO_URL starts
+# empty; clone tests point it at a fixture via wc_set_config.
 wc_write_test_config() {
   cat >"$1" <<'EOF'
 REPO_SLUG="testrepo"
+REPO_URL=""
 LABEL_PREFIX="AFK"
 BRANCH_PREFIX="afk"
 EOF
+}
+
+# wc_set_config <key> <value>  — append an assignment to the active WC_CONFIG so
+# it wins when loop.sh sources the file (later assignment overrides earlier).
+# Used mainly to point REPO_URL at a fixture created mid-test.
+wc_set_config() {
+  printf '%s=%q\n' "$1" "$2" >>"$WC_CONFIG"
 }
 
 # --- stub control: choose scripted responses per case ------------------------
