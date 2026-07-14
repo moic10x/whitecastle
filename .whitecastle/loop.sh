@@ -184,18 +184,22 @@ run_phase() {
   # agent's concern (issue #4); here we only need presence/absence + errors.
   # Name the target repo explicitly with --repo so the query is correct
   # regardless of the process cwd — the clock fires from / or $HOME, never from
-  # inside the repo, and a bare `gh issue list` would resolve against cwd. The
-  # owner/name is derived from REPO_URL; if it cannot be derived, fall back to a
-  # bare query rather than pass an empty --repo.
+  # inside the repo, and a bare `gh issue list` would resolve against cwd and
+  # could silently query some other repo's queue. The owner/name is derived from
+  # REPO_URL; if it cannot be derived, there is no safe repo to query, so BLOCK
+  # (never fall back to a bare, cwd-dependent query).
   nwo="$(repo_nwo_from_url "$repo_url")"
-  set +e
-  if [ -n "$nwo" ]; then
-    queue="$(gh issue list --label "$label_prefix:$phase" --repo "$nwo" --state open \
-      --json number --jq '.[].number' 2>>"$log")"
-  else
-    queue="$(gh issue list --label "$label_prefix:$phase" --state open \
-      --json number --jq '.[].number' 2>>"$log")"
+  if [ -z "$nwo" ]; then
+    echo "cannot derive owner/name from REPO_URL='$repo_url'" >>"$log"
+    log_status BLOCKED "unparseable REPO_URL ('$repo_url') — cannot name a repo queue; fix REPO_URL"
+    return 0
   fi
+
+  # Build the gh query argv once; --repo names the target explicitly.
+  gate_args=(issue list --label "$label_prefix:$phase" --repo "$nwo" --state open \
+    --json number --jq '.[].number')
+  set +e
+  queue="$(gh "${gate_args[@]}" 2>>"$log")"
   gh_rc=$?
   set -e
 

@@ -68,3 +68,9 @@ wins when `loop.sh` sources it).
 Define `tc_*` functions and call `wc_run_file` at the bottom (see
 `test_harness.sh` / `test_lifecycle.sh`). Each `tc_*` runs in its own subshell
 with a fresh hermetic world. Assertions live in `tests/lib/assert.sh`.
+
+`tests/lib/harness.sh` provides the black-box helpers shared across test files:
+`run_loop <args>` runs the engine as a child process; `logdir` is the
+per-target-repo log directory in the throwaway `$HOME`; `phase_log <phase>` finds
+that phase's newest tick log; and `tickpath <phase>` is the phase's stable tick
+path (all keyed to the test config's `REPO_SLUG=testrepo`).
