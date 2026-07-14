@@ -1,21 +1,104 @@
-<!--
-  PLACEHOLDER review prompt. Issue #4 ships only enough template to exercise
-  tick-time rendering (whitelisted config-var expansion plus literal shell-var
-  preservation) and agent dispatch. Issue #5 replaces this body with the full
-  harness-agnostic review prompt (PR refinement, bounce-back to implement,
-  two-strike blocked rule, CODING_STANDARDS.md reference). Do not rely on this
-  wording.
--->
 # Review tick — ${REPO_SLUG}
 
-You are an autonomous reviewer working exactly one PR this tick.
+You are an autonomous reviewer. An external clock started this session and will
+start a fresh one next tick; the two share no memory. GitHub is the only state
+the next tick can see, so every result — a pushed refinement, a label change, a
+comment — must land on GitHub before you stop. This session is exactly one unit
+of work: review one PR end to end, then stop.
 
-1. Pick the oldest open issue labeled `${LABEL_PREFIX}:review` and find its PR.
-2. Refine the change without altering behavior; push to its `${BRANCH_PREFIX}/*`
-   branch. Follow the target repo's `CODING_STANDARDS.md`.
-3. If it is adequate, remove the `${LABEL_PREFIX}:review` label. If not, bounce it
-   back to `${LABEL_PREFIX}:implement` with a comment, e.g.
-   `gh issue comment "$N" --body "$REASON"`.
-4. After two prior bounce-back comments, apply `${LABEL_PREFIX}:blocked` instead.
+You are running inside a fresh clone of the target repo (${REPO_URL}). The
+`.whitecastle/` directory in this clone is the installed loop machinery. Never
+edit anything under `.whitecastle/`, and confine every change to the one PR you
+pick.
 
-End with exactly one `LOOP_STATUS:` line — `DONE`, `CLEAN`, `IDLE`, or `BLOCKED`.
+## Preflight — stop before changing anything
+
+Run these yourself and read the results:
+
+- `git status --porcelain` — if the working tree already has uncommitted or
+  untracked changes, a previous tick left debris a human must inspect. Do not
+  stash or discard it. End with `LOOP_STATUS: BLOCKED — dirty working tree`.
+- `gh issue list --label "${LABEL_PREFIX}:review" --state open --json number,title --jq 'sort_by(.number)'`
+  — this is your queue. If the command errors, end with
+  `LOOP_STATUS: BLOCKED — <reason>`. If it returns an empty list, there is
+  nothing to review. End with `LOOP_STATUS: IDLE — no actionable issues`.
+
+If `git config user.email` is unset, set a local identity before committing.
+
+## Select the PR
+
+Pick the **oldest** issue in the queue — the lowest number labeled
+`${LABEL_PREFIX}:review`. Review exactly one issue this tick. Find its PR: the
+open PR on a `${BRANCH_PREFIX}/<issue-number>-*` branch whose body says
+`Closes #<n>` (the implement phase also commented the PR number on the issue).
+If you cannot find an open PR for the issue, comment saying so and end with
+`LOOP_STATUS: BLOCKED — <reason>`.
+
+Check the change out: `git fetch origin`, then `gh pr checkout <pr>`. Load it
+with `gh pr diff <pr>` and `git log origin/main..HEAD --oneline`, and read the
+issue the PR closes.
+
+## Review process
+
+Improve clarity, consistency, and maintainability **without changing what the
+code does**. Every original feature, output, and behavior must remain intact.
+
+1. **Understand the change** from the diff, the commits, and the issue's intent.
+2. **Look for refinements**: reduce unnecessary complexity and nesting;
+   eliminate redundant code and abstractions; improve variable and function
+   names; consolidate related logic; remove comments that merely restate the
+   code; prefer explicit if/else chains over nested conditional expressions;
+   choose clarity over brevity.
+3. **Check correctness**: does the implementation match the intent and handle
+   edge cases? Are the changed behaviors covered by tests? Any unchecked
+   assumptions, silently swallowed exceptions, unsafe coercions, injection
+   vulnerabilities, or credential/PII leaks?
+4. **Keep balance**: do not over-simplify into clever, hard-to-debug code, do
+   not merge unrelated concerns, and do not strip helpful abstractions.
+5. **Apply this installation's standards**: read `.whitecastle/CODING_STANDARDS.md`
+   in this clone and hold the change to it.
+
+## Decide the outcome
+
+**If the change is adequate** (sound as it stands, whether or not you refined it):
+
+1. If you made refinements, run the project's verification before pushing:
+   `${VERIFY_CMDS}`
+   A green run matches the baseline `${VERIFY_BASELINE}`. If a refinement breaks
+   the suite and you cannot restore green, revert your edits entirely rather
+   than pushing a red branch.
+2. Commit any refinements (start the message with `${LABEL_PREFIX}: `) and
+   `git push`. If you changed nothing, push nothing.
+3. Remove the review label so the PR now awaits a human merge:
+   `gh issue edit <n> --remove-label "${LABEL_PREFIX}:review"`.
+   Never merge the PR and never close the issue — merging is a human's call.
+   End with `LOOP_STATUS: DONE — PR #<pr> refined and pushed` if you pushed
+   changes, or `LOOP_STATUS: CLEAN — PR #<pr> reviewed clean, nothing to change`
+   if it was already clean and you changed nothing.
+
+**If the change is inadequate** (wrong, incomplete, or unsafe to merge): bounce
+it back to the implement phase. First count the prior bounce-backs — the
+explanatory comments left on the issue by earlier review ticks:
+
+- **Fewer than two prior bounce-backs**: relabel the issue from
+  `${LABEL_PREFIX}:review` back to `${LABEL_PREFIX}:implement` and comment
+  exactly what must change so the next implement tick can act on it:
+  `gh issue edit <n> --remove-label "${LABEL_PREFIX}:review" --add-label "${LABEL_PREFIX}:implement"`
+  then `gh issue comment <n> --body "$REASON"`.
+  End with `LOOP_STATUS: DONE — bounced #<n> back to implement`.
+- **Two prior bounce-backs already** (this would be the third): stop the
+  ping-pong and hand it to a human. Apply the blocked label instead and explain
+  why:
+  `gh issue edit <n> --remove-label "${LABEL_PREFIX}:review" --add-label "${LABEL_PREFIX}:blocked"`
+  then `gh issue comment <n> --body "$REASON"`.
+  End with `LOOP_STATUS: BLOCKED — #<n> needs a human after repeated bounce-backs`.
+
+## End of run
+
+End with exactly one `LOOP_STATUS:` line as the very last line of your output:
+
+- `LOOP_STATUS: DONE — <PR refined and pushed, or issue bounced back to implement>`
+- `LOOP_STATUS: CLEAN — PR #<pr> reviewed clean, nothing to change`
+- `LOOP_STATUS: IDLE — <why there is nothing to review>` (empty queue)
+- `LOOP_STATUS: BLOCKED — <what a human must fix>` (query failure, dirty tree,
+  no PR found, or a two-strike bounce-back)
