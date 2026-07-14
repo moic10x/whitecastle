@@ -1,10 +1,16 @@
 # White Castle payload config — copy to `config` and edit per target repo.
 #
-# This is the minimal seed for the issue #2 skeleton. Later tickets grow it
-# (agents, models, verify commands, real repo URL). Sourced by loop.sh as shell.
+# Minimal seed for the tick lifecycle (issue #3). Later tickets grow it
+# (agents, models, verify commands). Sourced by loop.sh as shell.
 
-# Short slug used in paths and log directories (e.g. ~/.whitecastle/<REPO_SLUG>/).
+# Short slug used in paths and log directories (e.g. ~/.whitecastle/<REPO_SLUG>/,
+# ~/loops/<REPO_SLUG>-base, ~/loops/<REPO_SLUG>-implement).
 REPO_SLUG="whitecastle"
+
+# The target repo's clone URL. The base clone is created from it, and every tick
+# re-points its fresh clone's origin at it so the agent's push/gh reach the real
+# remote. Use the form your host's gh/git is authenticated for.
+REPO_URL="https://github.com/OWNER/REPO"
 
 # GitHub-visible brand. LABEL_PREFIX drives AFK:implement / AFK:review / AFK:blocked;
 # BRANCH_PREFIX drives afk/<n>-slug branches. Both are configurable.
