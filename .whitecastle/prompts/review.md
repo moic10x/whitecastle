@@ -77,18 +77,27 @@ code does**. Every original feature, output, and behavior must remain intact.
    if it was already clean and you changed nothing.
 
 **If the change is inadequate** (wrong, incomplete, or unsafe to merge): bounce
-it back to the implement phase. First count the prior bounce-backs — the
-explanatory comments left on the issue by earlier review ticks:
+it back to the implement phase. Every bounce-back comment you write must begin
+with a fixed, greppable marker so a later tick can count bounce-backs exactly.
+The marker is `${LABEL_PREFIX}-BOUNCE:` — the configured label prefix followed
+by `-BOUNCE:` — and it must be the very first characters of the comment body.
 
-- **Fewer than two prior bounce-backs**: relabel the issue from
+First **count the prior bounce-backs**: the number of comments already on this
+issue whose body begins with that marker. Count only marked comments — never the
+implement phase's PR-number comment and never a human comment. For example:
+`gh issue view <n> --json comments --jq '[.comments[] | select(.body | startswith("${LABEL_PREFIX}-BOUNCE:"))] | length'`
+
+- **Fewer than two prior markers**: relabel the issue from
   `${LABEL_PREFIX}:review` back to `${LABEL_PREFIX}:implement` and comment
-  exactly what must change so the next implement tick can act on it:
+  exactly what must change so the next implement tick can act on it. Begin the
+  comment body with the marker:
   `gh issue edit <n> --remove-label "${LABEL_PREFIX}:review" --add-label "${LABEL_PREFIX}:implement"`
-  then `gh issue comment <n> --body "$REASON"`.
+  then `gh issue comment <n> --body "${LABEL_PREFIX}-BOUNCE: $REASON"`.
   End with `LOOP_STATUS: DONE — bounced #<n> back to implement`.
-- **Two prior bounce-backs already** (this would be the third): stop the
-  ping-pong and hand it to a human. Apply the blocked label instead and explain
-  why:
+- **Two or more prior markers already** (this bounce would be the third): stop
+  the ping-pong and hand it to a human. Apply the blocked label instead and
+  explain why. This is a terminal hand-off, not another bounce-back, so do *not*
+  prefix it with the marker:
   `gh issue edit <n> --remove-label "${LABEL_PREFIX}:review" --add-label "${LABEL_PREFIX}:blocked"`
   then `gh issue comment <n> --body "$REASON"`.
   End with `LOOP_STATUS: BLOCKED — #<n> needs a human after repeated bounce-backs`.

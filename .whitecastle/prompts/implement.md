@@ -69,6 +69,9 @@ context, and never open a PR you are not confident in.
    reviewer can find it — for example:
    `gh issue edit <n> --remove-label "${LABEL_PREFIX}:implement" --add-label "${LABEL_PREFIX}:review"`
    followed by `gh issue comment <n> --body "$COMMENT"`.
+   This PR-number comment is not a bounce-back: never begin it with the review
+   phase's `${LABEL_PREFIX}-BOUNCE:` marker, so the review phase never miscounts
+   it as one.
    Do not close the issue and do not merge the PR — merging is a human's call.
 
 ## End of run

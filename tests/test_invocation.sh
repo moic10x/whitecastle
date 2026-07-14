@@ -82,6 +82,27 @@ tc_render_leaves_no_declared_var_unexpanded() {
   done
 }
 
+# The two-strike bounce marker renders from the label prefix: the review prompt
+# carries `AFK-BOUNCE:` (${LABEL_PREFIX} + literal -BOUNCE:) with no leftover ${...}.
+tc_render_bounce_marker_from_label_prefix() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "AFK-BOUNCE:" "bounce marker rendered from \${LABEL_PREFIX}"
+  assert_not_contains "$j" "LABEL_PREFIX" "no leftover \${LABEL_PREFIX} in the marker"
+}
+
+# Proof the marker derives from config, not a hardcode: a custom label prefix
+# produces a correspondingly custom marker.
+tc_render_bounce_marker_tracks_custom_prefix() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  wc_set_config LABEL_PREFIX "ZZ"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "ZZ-BOUNCE:" "marker tracks custom \${LABEL_PREFIX}"
+  assert_not_contains "$j" "AFK-BOUNCE:" "default marker gone when prefix overridden"
+}
+
 # A missing template blocks the tick instead of dispatching a blank prompt.
 # Exercised by running a copy of loop.sh whose sibling prompts/ dir is absent
 # (rendering resolves the template relative to loop.sh's own directory).
