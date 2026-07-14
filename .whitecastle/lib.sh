@@ -25,7 +25,7 @@ WC_CONFIG="${WC_CONFIG:-$wc_here/config}"
 # its default. Tolerant of an absent/unreadable config so the caller can report
 # it rather than die under set -e at the source. Safe to call more than once.
 #
-# It resolves a family of variables (repo, prefixes, agents, models, paths) that
+# It resolves a family of variables (repo_slug, prefixes, agents, models, paths) that
 # the SOURCING script consumes, not this lib, so they read as unused here.
 # shellcheck disable=SC2034  # consumed by loop.sh / setup.sh after sourcing
 wc_load_config() {
@@ -39,7 +39,7 @@ wc_load_config() {
     [ "$wc_lc_rc" -eq 0 ] && WC_CONFIG_OK=1
   fi
 
-  repo="${REPO_SLUG:-whitecastle}"
+  repo_slug="${REPO_SLUG:-whitecastle}"
   label_prefix="${LABEL_PREFIX:-AFK}"
   branch_prefix="${BRANCH_PREFIX:-afk}"
   repo_url="${REPO_URL:-}"
@@ -49,14 +49,14 @@ wc_load_config() {
   review_model="${REVIEW_MODEL:-}"
 
   loops_dir="$HOME/loops"
-  base_clone="$loops_dir/$repo-base"
+  base_clone="$loops_dir/$repo_slug-base"
   quarantine_dir="$loops_dir/quarantine"
 
   # With a usable config the logs live under the per-target-repo directory; with
   # none there is no knowable slug, so a default HOME location still gets a log
   # (the engine writes a BLOCKED tick there rather than dying silently).
   if [ "$WC_CONFIG_OK" -eq 1 ]; then
-    log_dir="$HOME/.whitecastle/$repo/logs"
+    log_dir="$HOME/.whitecastle/$repo_slug/logs"
   else
     log_dir="$HOME/.whitecastle/logs"
   fi
@@ -67,9 +67,9 @@ wc_load_config() {
 # derived from config in exactly one place so renaming a scheme means editing
 # one file. Callers must have run wc_load_config first.
 
-tick_path_for() { printf '%s' "$loops_dir/$repo-$1"; }
-sandbox_for() { printf '%s' "$repo-$branch_prefix-$1"; }
-lock_path_for() { printf '%s' "${TMPDIR:-/tmp}/whitecastle-$repo-$1.lock"; }
+tick_path_for() { printf '%s' "$loops_dir/$repo_slug-$1"; }
+sandbox_for() { printf '%s' "$repo_slug-$branch_prefix-$1"; }
+lock_path_for() { printf '%s' "${TMPDIR:-/tmp}/whitecastle-$repo_slug-$1.lock"; }
 
 agent_for() {
   case "$1" in
