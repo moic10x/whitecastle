@@ -163,11 +163,13 @@ tc_unknown_phase_is_rejected() {
 # --- non-empty queue: fresh clone against real git fixtures ------------------
 
 # Non-empty queue -> base clone created, sandbox stopped, fresh clone at the
-# stable tick path, origin re-pointed at the real repo URL (not the base clone).
+# stable tick path, origin re-pointed at the real repo URL (not the base clone),
+# then the agent runs and its transcript-tail outcome becomes the log's status.
 tc_nonempty_queue_prepares_fresh_clone() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
-  printf '1\n' | wc_stub_stdout gh # non-empty queue
+  printf '1\n' | wc_stub_stdout gh          # non-empty queue
+  printf 'LOOP_STATUS: DONE\n' | wc_stub_stdout sbx # agent transcript
 
   run_loop implement >/dev/null 2>&1
 
@@ -181,7 +183,7 @@ tc_nonempty_queue_prepares_fresh_clone() {
   assert_journal_contains "sbx stop --name testrepo-afk-implement"
   log="$(phase_log implement)"
   assert_one_loop_status "$log"
-  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: READY"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: DONE"
 }
 
 # A DIRTY tick path is quarantined to a timestamped dir (never deleted), then a

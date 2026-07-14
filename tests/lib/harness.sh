@@ -52,13 +52,21 @@ wc_teardown_env() {
 }
 
 # A minimal test config, kept in lockstep with config.example. REPO_URL starts
-# empty; clone tests point it at a fixture via wc_set_config.
+# empty; clone tests point it at a fixture via wc_set_config. Agent/model/verify
+# keys mirror the payload config so rendering and dispatch have inputs; tests
+# override any of them per case via wc_set_config.
 wc_write_test_config() {
   cat >"$1" <<'EOF'
 REPO_SLUG="testrepo"
 REPO_URL=""
 LABEL_PREFIX="AFK"
 BRANCH_PREFIX="afk"
+IMPLEMENT_AGENT="claude"
+REVIEW_AGENT="codex"
+IMPLEMENT_MODEL=""
+REVIEW_MODEL=""
+VERIFY_CMDS="run-the-verify-suite"
+VERIFY_BASELINE="308 passed"
 EOF
 }
 
