@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
-# White Castle engine — tick lifecycle (issue #3).
+# White Castle engine — tick lifecycle (issues #3, #4).
 #
 # The clock fires this on a schedule with NO knowledge of previous triggers.
 # One no-arg invocation dispatches both phases (implement + review) in parallel,
-# each as its own tick with its own lock, log, tick path, and (later) sandbox.
+# each as its own tick with its own lock, log, tick path, and sandbox.
 # Explicit `implement`/`review` arguments drive a single phase by hand.
 #
-# Per tick, up to the point an agent would run (agent dispatch lands in issue #4):
+# Per tick:
 #
 #   1. take a per-phase mkdir lock — overlapping triggers skip cleanly; a lock
 #      older than three hours is crash debris and gets cleared; the lock is
@@ -19,8 +19,16 @@
 #   3. a non-empty queue -> fetch the shared fetch-only base clone, ensure the
 #      phase's sandbox is stopped, quarantine a dirty tick path (never delete it)
 #      or remove a clean one, re-clone to the same stable tick path, and re-point
-#      origin at the real repo URL. The tick then stands in a fresh clone, ready
-#      for an agent.
+#      origin at the real repo URL. The tick then stands in a fresh clone.
+#   4. render the phase's prompt template fresh at tick time via whitelist-
+#      restricted envsubst (only declared config vars expand; literal `$VAR`
+#      prose survives), then run the configured agent CLI (claude or codex),
+#      re-attached to the phase's named sandbox, prompt passed headless. A model
+#      flag is added only when a per-phase pin is set.
+#   5. after the agent exits, read the tick outcome (DONE|CLEAN|IDLE|BLOCKED)
+#      from the agent transcript tail and record its final context-window token
+#      count (best-effort, per-CLI) as a greppable `LOOP_TOKENS:` line; an
+#      unparseable/absent count is `UNKNOWN` and never affects status or exit.
 #
 # Every tick ends by writing exactly one greppable `LOOP_STATUS:` line as the
 # tail of its per-tick log. The operator and clock only ever read that line.
@@ -41,6 +49,30 @@ repo="${REPO_SLUG:-whitecastle}"
 label_prefix="${LABEL_PREFIX:-AFK}"
 branch_prefix="${BRANCH_PREFIX:-afk}"
 repo_url="${REPO_URL:-}"
+
+# Config vars a prompt template may reference. Resolved with defaults and
+# exported so the whitelist-restricted envsubst render (render_prompt) can see
+# them. Full authored templates + customer values arrive in issue #5; the engine
+# only requires the KEYS to exist so rendering and dispatch work today.
+REPO_SLUG="$repo"
+LABEL_PREFIX="$label_prefix"
+BRANCH_PREFIX="$branch_prefix"
+REPO_URL="$repo_url"
+VERIFY_CMDS="${VERIFY_CMDS:-}"
+VERIFY_BASELINE="${VERIFY_BASELINE:-}"
+export REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL VERIFY_CMDS VERIFY_BASELINE
+
+# The exact, ordered set of variables envsubst is allowed to expand. Anything
+# else — including literal shell examples like `--body "$BODY"` in prompt prose —
+# survives untouched. Single-quoted on purpose (envsubst, not the shell, reads it).
+# shellcheck disable=SC2016
+WC_RENDER_WHITELIST='${REPO_SLUG} ${LABEL_PREFIX} ${BRANCH_PREFIX} ${REPO_URL} ${VERIFY_CMDS} ${VERIFY_BASELINE}'
+
+# Per-phase agent CLI and optional model pin. An empty pin => no model flag.
+implement_agent="${IMPLEMENT_AGENT:-claude}"
+review_agent="${REVIEW_AGENT:-codex}"
+implement_model="${IMPLEMENT_MODEL:-}"
+review_model="${REVIEW_MODEL:-}"
 
 loops_dir="$HOME/loops"
 base_clone="$loops_dir/$repo-base"
@@ -95,6 +127,60 @@ log_status() {
     echo "LOOP_STATUS: $status" >>"$log"
   fi
   tail -n 1 "$log"
+}
+
+# Render a phase's prompt template fresh at tick time. Only the whitelisted
+# variables expand; literal `$VAR` prose in the template survives untouched.
+# Prints the rendered prompt on stdout; returns non-zero if the template or
+# envsubst is missing so the caller can BLOCK rather than dispatch a blank prompt.
+render_prompt() {
+  phase_tpl="$wc_here/prompts/$1.md"
+  [ -f "$phase_tpl" ] || return 1
+  command -v envsubst >/dev/null 2>&1 || return 2
+  envsubst "$WC_RENDER_WHITELIST" <"$phase_tpl"
+}
+
+# Read the tick outcome from the agent transcript tail. The prompt instructs the
+# agent to end with exactly one `LOOP_STATUS:` line; we take the last one and
+# keep only its status word. A transcript with no parseable status means the
+# agent produced no verdict -> BLOCKED (a human must look).
+extract_status() {
+  status_line="$(grep -E 'LOOP_STATUS:' "$1" 2>/dev/null | tail -n 1 || true)"
+  status_word="$(printf '%s\n' "$status_line" \
+    | sed -E 's/.*LOOP_STATUS:[[:space:]]*([A-Za-z]+).*/\1/')"
+  case "$status_word" in
+    DONE | CLEAN | IDLE | BLOCKED) printf '%s' "$status_word" ;;
+    *) printf 'BLOCKED' ;;
+  esac
+}
+
+# Best-effort, per-agent-CLI extraction of the agent's final context-window token
+# count (or the closest figure the CLI reports) from the transcript. Extraction
+# never fails the tick: an unparseable or absent count yields UNKNOWN. Patterns
+# match each CLI's own end-of-run usage reporting; confirm on first live run.
+extract_tokens() {
+  extract_agent="$1"
+  extract_file="$2"
+  tok=""
+  case "$extract_agent" in
+    claude)
+      # claude reports usage as JSON fields when run with --output-format json;
+      # in plain text mode there is no usage line (-> UNKNOWN).
+      tok="$(grep -Eio '"(input_tokens|total_tokens)"[[:space:]]*:[[:space:]]*[0-9]+' \
+        "$extract_file" 2>/dev/null | grep -Eo '[0-9]+' | tail -n 1 || true)"
+      ;;
+    codex)
+      # codex exec prints a token-usage summary, e.g. "tokens used: 12345".
+      tok="$(grep -Eio 'tokens used[^0-9]*[0-9]+' \
+        "$extract_file" 2>/dev/null | grep -Eo '[0-9]+' | tail -n 1 || true)"
+      ;;
+  esac
+  # Generic fallback for any CLI that labels a token figure differently.
+  if [ -z "$tok" ]; then
+    tok="$(grep -Eio 'tokens?[^0-9]{0,24}[0-9]+' \
+      "$extract_file" 2>/dev/null | grep -Eo '[0-9]+' | tail -n 1 || true)"
+  fi
+  if [ -n "$tok" ]; then printf '%s' "$tok"; else printf 'UNKNOWN'; fi
 }
 
 # --- one tick ----------------------------------------------------------------
@@ -156,9 +242,12 @@ run_phase() {
   ensure_base_clone "$log"
 
   # The sandbox is permanently bound to the baked tick path; stop it before we
-  # move/re-clone under it so the container is not holding the old tree.
-  sbx stop --name "$sandbox_name" >>"$log" 2>&1 \
-    || echo "sbx stop returned non-zero (sandbox may not exist yet)" >>"$log"
+  # move/re-clone under it so the container is not holding the old tree. Its
+  # output is discarded (not folded into the log) so nothing it prints can be
+  # mistaken for the agent transcript we grep later.
+  if ! sbx stop --name "$sandbox_name" >/dev/null 2>&1; then
+    echo "sbx stop returned non-zero (sandbox may not exist yet)" >>"$log"
+  fi
 
   if [ -e "$tick_path" ]; then
     if tree_is_dirty "$tick_path"; then
@@ -180,10 +269,63 @@ run_phase() {
     echo "fresh clone ready at $tick_path (origin=$repo_url)"
   } >>"$log" 2>&1
 
-  # Agent dispatch lands in issue #4; the tick now stands in a fresh clone
-  # ready for an agent. READY is this ticket's transitional terminal status —
-  # issue #4 replaces it with the agent's DONE / CLEAN / BLOCKED outcome.
-  log_status READY "clone prepared at $tick_path; agent dispatch lands in issue #4"
+  # --- render this phase's prompt fresh at tick time ------------------------
+  set +e
+  prompt="$(render_prompt "$phase")"
+  render_rc=$?
+  set -e
+  if [ "$render_rc" -eq 2 ]; then
+    log_status BLOCKED "envsubst not found — install gettext to render prompts"
+    return 0
+  fi
+  if [ "$render_rc" -ne 0 ]; then
+    log_status BLOCKED "prompt template missing: $wc_here/prompts/$phase.md"
+    return 0
+  fi
+
+  # --- select the phase's agent CLI and optional model pin ------------------
+  case "$phase" in
+    implement) agent="$implement_agent"; model="$implement_model" ;;
+    review)    agent="$review_agent";    model="$review_model" ;;
+    *)         agent=""; model="" ;;
+  esac
+
+  # Build the argv passed to the agent CLI (everything after sbx's `--`). The
+  # sandbox already knows which agent it runs (baked in at create), so re-attach
+  # by name. A model flag is added ONLY when a per-phase pin is set.
+  case "$agent" in
+    claude)
+      agent_argv=(-p "$prompt" --dangerously-skip-permissions)
+      if [ -n "$model" ]; then agent_argv+=(--model "$model"); fi
+      ;;
+    codex)
+      agent_argv=(exec --dangerously-bypass-approvals-and-sandbox "$prompt")
+      if [ -n "$model" ]; then agent_argv+=(-m "$model"); fi
+      ;;
+    *)
+      log_status BLOCKED "unknown agent '$agent' for $phase (expected claude or codex)"
+      return 0
+      ;;
+  esac
+
+  # --- run the agent, re-attached to the phase's named sandbox --------------
+  # The transcript is captured to a sidecar (never folded into the log) so the
+  # agent's own LOOP_STATUS lines cannot be confused with the engine's single
+  # terminal one. The agent's exit code is recorded but never decides the tick:
+  # the outcome comes from the transcript tail.
+  transcript="${log%.log}.transcript"
+  echo "running $agent in sandbox $sandbox_name (transcript: $transcript)" >>"$log"
+  set +e
+  sbx run --name "$sandbox_name" -- "${agent_argv[@]}" >"$transcript" 2>&1
+  agent_rc=$?
+  set -e
+  echo "agent ($agent) exited $agent_rc" >>"$log"
+
+  # --- outcome + token cost -------------------------------------------------
+  status="$(extract_status "$transcript")"
+  tokens="$(extract_tokens "$agent" "$transcript")"
+  echo "LOOP_TOKENS: $tokens" >>"$log"
+  log_status "$status" "$phase via $agent (agent exit $agent_rc)"
   return 0
 }
 

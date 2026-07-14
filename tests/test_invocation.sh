@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+#
+# Agent-invocation tests for the White Castle engine (issue #4): tick-time prompt
+# rendering (whitelisted config-var expansion + literal shell-var preservation),
+# the per-CLI invocation argv shape, the transcript-tail LOOP_STATUS outcome, and
+# best-effort per-CLI LOOP_TOKENS extraction.
+#
+# Black-box, as always: loop.sh runs as a child in the hermetic world. The agent
+# runs *inside* the sandbox, so on the host only `sbx` is journaled and the
+# scripted `sbx` stdout stands in for the agent transcript. Clone behaviour is
+# exercised against a real git file:// fixture.
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=tests/lib/harness.sh
+. "$DIR/lib/harness.sh"
+# shellcheck source=tests/lib/assert.sh
+. "$DIR/lib/assert.sh"
+# shellcheck source=tests/lib/framework.sh
+. "$DIR/lib/framework.sh"
+
+WC_LOOP="$WC_REPO_ROOT/.whitecastle/loop.sh"
+
+logdir() { echo "$HOME/.whitecastle/testrepo/logs"; }
+run_loop() { bash "$WC_LOOP" "$@"; }
+
+phase_log() {
+  find "$(logdir)" -name "*-$1.log" 2>/dev/null | sort | tail -n 1
+}
+
+# Point the engine at a real fixture repo and mark the phase's queue non-empty so
+# the tick reaches the clone + dispatch path. The scripted `sbx` stdout is the
+# agent transcript. Call as: prime_dispatch <phase> <transcript-text>
+prime_dispatch() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  printf '%s' "$2" | wc_stub_stdout sbx
+}
+
+assert_one_loop_status() {
+  n="$(grep -c 'LOOP_STATUS:' "$1" || true)"
+  assert_eq "$n" "1" "expected exactly one LOOP_STATUS line in $1"
+}
+
+assert_dir_exists() { [ -d "$1" ] || wc_fail "expected directory: $1 ${2:-}"; }
+
+# ============================================================================
+# Prompt rendering
+# ============================================================================
+
+# Whitelisted config vars expand: the rendered prompt (passed as an agent arg and
+# thus journaled) carries the substituted values, not the ${...} references.
+tc_render_substitutes_whitelisted_vars() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "AFK:implement" "\${LABEL_PREFIX} expanded"
+  assert_contains "$j" "afk/" "\${BRANCH_PREFIX} expanded"
+  assert_contains "$j" "run-the-verify-suite" "\${VERIFY_CMDS} expanded"
+  assert_contains "$j" "308 passed" "\${VERIFY_BASELINE} expanded"
+  assert_contains "$j" "testrepo" "\${REPO_SLUG} expanded"
+}
+
+# Literal $VAR shell examples in prompt prose survive untouched (not in whitelist).
+tc_render_preserves_literal_shell_vars() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  # `--body "$BODY"` and `--title "$TITLE"` are literals the agent must see verbatim.
+  assert_contains "$j" "BODY" "literal \$BODY preserved"
+  assert_contains "$j" "TITLE" "literal \$TITLE preserved"
+}
+
+# No declared variable is left unexpanded: none of their NAMES appear in output
+# (a leftover ${NAME} would carry the name; a substituted value never does).
+tc_render_leaves_no_declared_var_unexpanded() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  for v in LABEL_PREFIX BRANCH_PREFIX REPO_SLUG VERIFY_CMDS VERIFY_BASELINE; do
+    assert_not_contains "$j" "$v" "declared var $v must be fully substituted"
+  done
+}
+
+# A missing template blocks the tick instead of dispatching a blank prompt.
+# Exercised by running a copy of loop.sh whose sibling prompts/ dir is absent
+# (rendering resolves the template relative to loop.sh's own directory).
+tc_missing_template_blocks() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  printf 'LOOP_STATUS: DONE' | wc_stub_stdout sbx
+
+  mkdir -p "$WC_ROOT/nopayload"
+  cp "$WC_REPO_ROOT/.whitecastle/loop.sh" "$WC_ROOT/nopayload/loop.sh"
+  bash "$WC_ROOT/nopayload/loop.sh" implement >/dev/null 2>&1
+
+  log="$(phase_log implement)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: BLOCKED"
+  assert_contains "$(cat "$log")" "template missing"
+  assert_not_contains "$(wc_journal)" "sbx run" "no agent runs without a prompt"
+}
+
+# ============================================================================
+# Invocation argv shape (per configured agent CLI)
+# ============================================================================
+
+# implement -> claude, headless, re-attached to the phase's named sandbox.
+tc_implement_invokes_claude_headless() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "sbx run --name testrepo-afk-implement -- -p" "claude -p via sbx run"
+  assert_contains "$j" "--dangerously-skip-permissions" "claude headless flag"
+}
+
+# review -> codex exec, re-attached to the review sandbox.
+tc_review_invokes_codex_exec() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "sbx run --name testrepo-afk-review -- exec" "codex exec via sbx run"
+  assert_contains "$j" "--dangerously-bypass-approvals-and-sandbox" "codex headless flag"
+}
+
+# A per-phase model pin adds a model flag; no pin omits it.
+tc_model_pin_adds_flag() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config IMPLEMENT_MODEL "opus-pinned"
+  run_loop implement >/dev/null 2>&1
+  assert_journal_contains "--model opus-pinned"
+}
+
+tc_no_model_pin_omits_flag() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  assert_not_contains "$(wc_journal)" "--model" "no pin => no model flag"
+}
+
+# The agent runs against the freshly prepared clone (dispatch follows the clone).
+tc_dispatch_follows_fresh_clone() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  assert_dir_exists "$HOME/loops/testrepo-implement/.git"
+}
+
+# ============================================================================
+# Tick outcome from the transcript tail
+# ============================================================================
+
+_status_case() { # <phase> <transcript> <expected-word>
+  prime_dispatch "$1" "$2"
+  run_loop "$1" >/dev/null 2>&1
+  log="$(phase_log "$1")"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: $3"
+  assert_one_loop_status "$log"
+}
+
+tc_status_done()    { _status_case implement $'working...\nLOOP_STATUS: DONE — implemented #7' DONE; }
+tc_status_idle()    { _status_case implement $'nothing queued\nLOOP_STATUS: IDLE — no actionable issues' IDLE; }
+tc_status_blocked() { _status_case implement $'stuck\nLOOP_STATUS: BLOCKED — needs a human' BLOCKED; }
+tc_status_clean()   { _status_case review $'reviewed\nLOOP_STATUS: CLEAN — nothing to change' CLEAN; }
+
+# The LAST LOOP_STATUS line in the transcript is the verdict.
+tc_status_uses_last_line() {
+  _status_case implement $'LOOP_STATUS: IDLE\nreconsidered\nLOOP_STATUS: DONE' DONE
+}
+
+# A transcript with no parseable status means the agent gave no verdict -> BLOCKED.
+tc_status_missing_is_blocked() {
+  _status_case implement $'the agent said things but never a status line' BLOCKED
+}
+
+# The agent's own LOOP_STATUS lines live in the sidecar transcript, not the log,
+# so the log still carries exactly one (engine-written) LOOP_STATUS line.
+tc_agent_status_not_duplicated_in_log() {
+  prime_dispatch implement $'LOOP_STATUS: DONE\nLOOP_STATUS: DONE'
+  run_loop implement >/dev/null 2>&1
+  assert_one_loop_status "$(phase_log implement)"
+}
+
+# The transcript is preserved to a sidecar next to the log for the operator.
+tc_transcript_saved_to_sidecar() {
+  prime_dispatch implement "hello from the agent"$'\n'"LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  log="$(phase_log implement)"
+  sidecar="${log%.log}.transcript"
+  assert_file_exists "$sidecar"
+  assert_contains "$(cat "$sidecar")" "hello from the agent"
+}
+
+# ============================================================================
+# LOOP_TOKENS (best-effort, per-CLI)
+# ============================================================================
+
+# codex reports a "tokens used" summary -> extracted.
+tc_tokens_codex_scripted() {
+  prime_dispatch review $'work\ntokens used: 12345\nLOOP_STATUS: CLEAN'
+  run_loop review >/dev/null 2>&1
+  assert_contains "$(cat "$(phase_log review)")" "LOOP_TOKENS: 12345"
+}
+
+# claude reports usage as JSON fields -> extracted.
+tc_tokens_claude_scripted() {
+  prime_dispatch implement $'{"type":"result","usage":{"input_tokens":8321}}\nLOOP_STATUS: DONE'
+  run_loop implement >/dev/null 2>&1
+  assert_contains "$(cat "$(phase_log implement)")" "LOOP_TOKENS: 8321"
+}
+
+# Absent usage -> UNKNOWN, and it does not disturb the tick's status.
+tc_tokens_missing_is_unknown() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  log="$(cat "$(phase_log implement)")"
+  assert_contains "$log" "LOOP_TOKENS: UNKNOWN"
+  assert_contains "$log" "LOOP_STATUS: DONE"
+}
+
+# An UNKNOWN token count never changes the exit code (best-effort by contract).
+tc_unknown_tokens_keep_exit_zero() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  set +e
+  run_loop implement >/dev/null 2>&1
+  rc=$?
+  set -e
+  assert_eq "$rc" "0" "unknown tokens must not affect exit code"
+}
+
+# The token line is recorded and the LOOP_STATUS line remains the log's tail.
+tc_token_line_precedes_final_status() {
+  prime_dispatch review $'tokens used: 77\nLOOP_STATUS: DONE'
+  run_loop review >/dev/null 2>&1
+  log="$(phase_log review)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: DONE" "status is the final line"
+  assert_contains "$(cat "$log")" "LOOP_TOKENS: 77" "token line recorded"
+}
+
+# A gated-idle tick runs no agent and carries no token line.
+tc_gated_idle_has_no_token_line() {
+  run_loop implement >/dev/null 2>&1   # empty queue: gh unscripted -> IDLE
+  log="$(cat "$(phase_log implement)")"
+  assert_contains "$log" "LOOP_STATUS: IDLE"
+  assert_not_contains "$log" "LOOP_TOKENS" "gated-idle carries no token line"
+  assert_not_contains "$(wc_journal)" "sbx run" "gated-idle runs no agent"
+}
+
+# A gate failure blocks with no agent and no token line.
+tc_gate_blocked_has_no_token_line() {
+  wc_stub_exit gh 1
+  run_loop implement >/dev/null 2>&1
+  log="$(cat "$(phase_log implement)")"
+  assert_contains "$log" "LOOP_STATUS: BLOCKED"
+  assert_not_contains "$log" "LOOP_TOKENS" "gate-blocked carries no token line"
+}
+
+wc_run_file
