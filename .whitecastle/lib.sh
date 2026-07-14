@@ -1,0 +1,181 @@
+# shellcheck shell=bash
+#
+# White Castle shared payload library (issue #9).
+#
+# The single source of truth for everything loop.sh and setup.sh would otherwise
+# keep "in lockstep" by hand: config sourcing + defaults, the phase derivations
+# (tick path, sandbox name, lock path, per-phase agent + model), the guarded-move
+# base-clone, and the one per-agent table that knows how each CLI is invoked, how
+# its token usage is parsed, and where its credential file lives.
+#
+# Sourced by both scripts AFTER they set `wc_here` (the directory this payload
+# lives in) and `set -euo pipefail`. It defines functions and a couple of
+# constants; it runs no logic at source time beyond resolving WC_CONFIG's default.
+
+# The target repo's config path. Both scripts resolve their own location into
+# wc_here before sourcing this lib, so the default is the `config` beside them.
+# There is deliberately no fallback to config.example: an installation runs
+# against its OWN repo's values, never the packaged the target repo example.
+# shellcheck disable=SC2154  # wc_here is set by the sourcing script
+WC_CONFIG="${WC_CONFIG:-$wc_here/config}"
+
+# --- config sourcing + defaults ----------------------------------------------
+# wc_load_config: source $WC_CONFIG if it is readable (setting WC_CONFIG_OK to 1
+# on a clean source, 0 otherwise), then resolve every config-derived value with
+# its default. Tolerant of an absent/unreadable config so the caller can report
+# it rather than die under set -e at the source. Safe to call more than once.
+#
+# It resolves a family of variables (repo, prefixes, agents, models, paths) that
+# the SOURCING script consumes, not this lib, so they read as unused here.
+# shellcheck disable=SC2034  # consumed by loop.sh / setup.sh after sourcing
+wc_load_config() {
+  WC_CONFIG_OK=0
+  if [ -f "$WC_CONFIG" ] && [ -r "$WC_CONFIG" ]; then
+    set +e
+    # shellcheck source=/dev/null
+    . "$WC_CONFIG"
+    wc_lc_rc=$?
+    set -e
+    [ "$wc_lc_rc" -eq 0 ] && WC_CONFIG_OK=1
+  fi
+
+  repo="${REPO_SLUG:-whitecastle}"
+  label_prefix="${LABEL_PREFIX:-AFK}"
+  branch_prefix="${BRANCH_PREFIX:-afk}"
+  repo_url="${REPO_URL:-}"
+  implement_agent="${IMPLEMENT_AGENT:-claude}"
+  review_agent="${REVIEW_AGENT:-codex}"
+  implement_model="${IMPLEMENT_MODEL:-}"
+  review_model="${REVIEW_MODEL:-}"
+
+  loops_dir="$HOME/loops"
+  base_clone="$loops_dir/$repo-base"
+  quarantine_dir="$loops_dir/quarantine"
+
+  # With a usable config the logs live under the per-target-repo directory; with
+  # none there is no knowable slug, so a default HOME location still gets a log
+  # (the engine writes a BLOCKED tick there rather than dying silently).
+  if [ "$WC_CONFIG_OK" -eq 1 ]; then
+    log_dir="$HOME/.whitecastle/$repo/logs"
+  else
+    log_dir="$HOME/.whitecastle/logs"
+  fi
+}
+
+# --- phase derivations -------------------------------------------------------
+# The per-phase quintet (tick path, sandbox name, lock path, agent, model),
+# derived from config in exactly one place so renaming a scheme means editing
+# one file. Callers must have run wc_load_config first.
+
+tick_path_for() { printf '%s' "$loops_dir/$repo-$1"; }
+sandbox_for() { printf '%s' "$repo-$branch_prefix-$1"; }
+lock_path_for() { printf '%s' "${TMPDIR:-/tmp}/whitecastle-$repo-$1.lock"; }
+
+agent_for() {
+  case "$1" in
+    implement) printf '%s' "$implement_agent" ;;
+    review) printf '%s' "$review_agent" ;;
+  esac
+}
+
+model_for() {
+  case "$1" in
+    implement) printf '%s' "$implement_model" ;;
+    review) printf '%s' "$review_model" ;;
+  esac
+}
+
+# --- owner/name from a clone URL, for `gh --repo` ----------------------------
+# Tolerates a trailing .git and any scheme; empty in => empty out, so a gate can
+# fall back to a bare query rather than pass an empty --repo.
+repo_nwo_from_url() {
+  rn_u="${1%.git}"
+  rn_u="${rn_u#*://}"                              # drop scheme://
+  case "$rn_u" in */*) rn_u="${rn_u#*/}" ;; esac   # drop host
+  printf '%s' "$rn_u" | awk -F/ 'NF>=2{print $(NF-1)"/"$NF; next}{print $NF}'
+}
+
+# --- base clone --------------------------------------------------------------
+# ensure_base_clone <dest>  — ensure the shared fetch-only base clone exists,
+# then fetch. Creation uses a temp path + guarded move so two phases racing on
+# the first tick cannot corrupt each other (the safer of the two historical
+# definitions). git's own output is redirected to <dest> — a per-tick log for
+# the engine, /dev/null for the wizard. A fetch failure is non-fatal: a slightly
+# stale base still clones fresh.
+ensure_base_clone() {
+  ebc_dest="$1"
+  mkdir -p "$loops_dir"
+  if [ ! -d "$base_clone/.git" ]; then
+    ebc_tmp="$base_clone.tmp.$$"
+    rm -rf "$ebc_tmp"
+    git clone "$repo_url" "$ebc_tmp" >>"$ebc_dest" 2>&1
+    if [ ! -d "$base_clone/.git" ]; then
+      mv "$ebc_tmp" "$base_clone"
+    else
+      rm -rf "$ebc_tmp"
+    fi
+  fi
+  git -C "$base_clone" fetch --prune origin >>"$ebc_dest" 2>&1 \
+    || echo "base fetch failed (continuing with cached base)" >>"$ebc_dest"
+}
+
+# --- the one per-agent table -------------------------------------------------
+# Every agent CLI's specifics live together in this single dispatch: the argv it
+# is invoked with, how its end-of-run token usage is parsed, and where its
+# credential file lives. Adding a third agent CLI means adding ONE case arm here
+# and nowhere else. There is deliberately no generic/unknown-agent fallback for
+# any operation: an unknown configured agent returns non-zero so the caller ends
+# the tick BLOCKED, and token extraction is strictly per-agent-CLI.
+#
+#   wc_agent <agent> argv    <prompt> <model>  -> sets array WC_AGENT_ARGV
+#   wc_agent <agent> tokens  <transcript>      -> prints the token count (or nothing)
+#   wc_agent <agent> credfile                  -> prints the in-container cred path
+#
+# Returns 3 for an unknown agent (any operation).
+wc_agent() {
+  wc_ag_name="$1"
+  wc_ag_op="$2"
+  shift 2
+  case "$wc_ag_name" in
+    claude)
+      case "$wc_ag_op" in
+        argv)
+          # claude: headless prompt via -p; a model pin adds --model.
+          WC_AGENT_ARGV=(-p "$1" --dangerously-skip-permissions)
+          if [ -n "$2" ]; then WC_AGENT_ARGV+=(--model "$2"); fi
+          ;;
+        tokens)
+          # claude reports usage as JSON fields with --output-format json; plain
+          # text mode has no usage line (-> caller yields UNKNOWN).
+          grep -Eio '"(input_tokens|total_tokens)"[[:space:]]*:[[:space:]]*[0-9]+' \
+            "$1" 2>/dev/null | grep -Eo '[0-9]+' | tail -n 1
+          ;;
+        credfile)
+          # shellcheck disable=SC2016  # $HOME is literal: expanded in-container, not on host
+          printf '%s' '$HOME/.claude/.credentials.json'
+          ;;
+      esac
+      ;;
+    codex)
+      case "$wc_ag_op" in
+        argv)
+          # codex: headless prompt via `exec`; a model pin adds -m.
+          WC_AGENT_ARGV=(exec --dangerously-bypass-approvals-and-sandbox "$1")
+          if [ -n "$2" ]; then WC_AGENT_ARGV+=(-m "$2"); fi
+          ;;
+        tokens)
+          # codex exec prints a token-usage summary, e.g. "tokens used: 12345".
+          grep -Eio 'tokens used[^0-9]*[0-9]+' \
+            "$1" 2>/dev/null | grep -Eo '[0-9]+' | tail -n 1
+          ;;
+        credfile)
+          # shellcheck disable=SC2016  # $HOME is literal: expanded in-container, not on host
+          printf '%s' '$HOME/.codex/auth.json'
+          ;;
+      esac
+      ;;
+    *)
+      return 3
+      ;;
+  esac
+}

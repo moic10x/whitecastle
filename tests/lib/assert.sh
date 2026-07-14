@@ -39,3 +39,19 @@ assert_file_exists() {
 assert_journal_contains() {
   assert_contains "$(wc_journal)" "$1" "${2:-}"
 }
+
+# assert_dir_exists <path> [msg]
+assert_dir_exists() {
+  [ -d "$1" ] || wc_fail "expected directory to exist: $1 ${2:-}"
+}
+
+# assert_no_dir <path> [msg]  — asserts a path is absent entirely
+assert_no_dir() {
+  [ ! -e "$1" ] || wc_fail "expected path to be absent: $1 ${2:-}"
+}
+
+# assert_one_loop_status <log>  — exactly one greppable LOOP_STATUS line
+assert_one_loop_status() {
+  aols_n="$(grep -c 'LOOP_STATUS:' "$1" || true)"
+  assert_eq "$aols_n" "1" "expected exactly one LOOP_STATUS line in $1"
+}

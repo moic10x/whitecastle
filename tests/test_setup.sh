@@ -16,15 +16,13 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=tests/lib/framework.sh
 . "$DIR/lib/framework.sh"
 
-# Config uses REPO_SLUG=testrepo, so all derived names follow from it.
+# logdir, assert_dir_exists and assert_no_dir are shared (harness.sh / assert.sh).
+# These derived-name helpers are setup-local. Config uses REPO_SLUG=testrepo, so
+# all names follow from it.
 base_clone() { echo "$HOME/loops/testrepo-base"; }
 tickpath() { echo "$HOME/loops/testrepo-$1"; }
 sandbox() { echo "testrepo-afk-$1"; }
 plist() { echo "$HOME/Library/LaunchAgents/com.whitecastle.testrepo.plist"; }
-logdir() { echo "$HOME/.whitecastle/testrepo/logs"; }
-
-assert_no_dir() { [ ! -e "$1" ] || wc_fail "expected path absent: $1 ${2:-}"; }
-assert_dir_exists() { [ -d "$1" ] || wc_fail "expected dir: $1 ${2:-}"; }
 
 # Install the payload and point REPO_URL at a real git fixture. Prints setup.sh.
 install_with_fixture() {

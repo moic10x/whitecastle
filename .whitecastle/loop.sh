@@ -40,24 +40,19 @@ set -euo pipefail
 
 # --- config ------------------------------------------------------------------
 # The engine reads its target repo's config from $WC_CONFIG (default: the
-# `config` installed beside this script). There is deliberately NO fallback to
-# config.example: an installed engine must run against its OWN repo's values,
-# never the packaged the target repo example. A missing or unreadable config is a
-# loud, logged BLOCK (block_missing_config), never a silent set -e death.
+# `config` installed beside this script) via the shared payload lib. There is
+# deliberately NO fallback to config.example: an installed engine must run
+# against its OWN repo's values, never the packaged the target repo example. A
+# missing or unreadable config is a loud, logged BLOCK (block_missing_config),
+# never a silent set -e death.
 wc_here="$(cd "$(dirname "$0")" && pwd)"
-WC_CONFIG="${WC_CONFIG:-$wc_here/config}"
+# shellcheck source=.whitecastle/lib.sh
+. "$wc_here/lib.sh"
 
-config_ok=1
-if [ -f "$WC_CONFIG" ] && [ -r "$WC_CONFIG" ]; then
-  set +e
-  # shellcheck source=/dev/null
-  . "$WC_CONFIG"
-  src_rc=$?
-  set -e
-  [ "$src_rc" -eq 0 ] || config_ok=0
-else
-  config_ok=0
-fi
+# Config sourcing, defaults, phase derivations, the base-clone, and the per-agent
+# table all live in lib.sh (single-sourced with setup.sh). wc_load_config sets
+# WC_CONFIG_OK plus every config-derived path used below.
+wc_load_config
 
 # The exact, ordered set of variables envsubst is allowed to expand. Anything
 # else — including literal shell examples like `--body "$BODY"` in prompt prose —
@@ -68,14 +63,10 @@ WC_RENDER_WHITELIST='${REPO_SLUG} ${LABEL_PREFIX} ${BRANCH_PREFIX} ${REPO_URL} $
 # Locks older than this many minutes are treated as crash debris and cleared.
 STALE_LOCK_MINUTES=180
 
-if [ "$config_ok" -eq 1 ]; then
-  repo="${REPO_SLUG:-whitecastle}"
-  label_prefix="${LABEL_PREFIX:-AFK}"
-  branch_prefix="${BRANCH_PREFIX:-afk}"
-  repo_url="${REPO_URL:-}"
-
-  # Config vars a prompt template may reference. Resolved with defaults and
-  # exported so the whitelist-restricted envsubst render (render_prompt) sees them.
+if [ "$WC_CONFIG_OK" -eq 1 ]; then
+  # Config vars a prompt template may reference. Resolved with defaults (via
+  # wc_load_config) and exported so the whitelist-restricted envsubst render
+  # (render_prompt) sees them.
   REPO_SLUG="$repo"
   LABEL_PREFIX="$label_prefix"
   BRANCH_PREFIX="$branch_prefix"
@@ -83,34 +74,9 @@ if [ "$config_ok" -eq 1 ]; then
   VERIFY_CMDS="${VERIFY_CMDS:-}"
   VERIFY_BASELINE="${VERIFY_BASELINE:-}"
   export REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL VERIFY_CMDS VERIFY_BASELINE
-
-  # Per-phase agent CLI and optional model pin. An empty pin => no model flag.
-  implement_agent="${IMPLEMENT_AGENT:-claude}"
-  review_agent="${REVIEW_AGENT:-codex}"
-  implement_model="${IMPLEMENT_MODEL:-}"
-  review_model="${REVIEW_MODEL:-}"
-
-  loops_dir="$HOME/loops"
-  base_clone="$loops_dir/$repo-base"
-  quarantine_dir="$loops_dir/quarantine"
-  log_dir="$HOME/.whitecastle/$repo/logs"
-else
-  # No usable config: the only knowable log location is a default under HOME.
-  # Every requested phase still gets a logged BLOCKED tick (see main).
-  log_dir="$HOME/.whitecastle/logs"
 fi
 
 # --- helpers -----------------------------------------------------------------
-
-# owner/name from a clone URL, for `gh --repo` (mirrors setup.sh). Tolerates a
-# trailing .git and any scheme; empty in => empty out, so the gate can fall back
-# to a bare query rather than pass an empty --repo.
-repo_nwo_from_url() {
-  rn_u="${1%.git}"
-  rn_u="${rn_u#*://}"                          # drop scheme://
-  case "$rn_u" in */*) rn_u="${rn_u#*/}" ;; esac  # drop host
-  printf '%s' "$rn_u" | awk -F/ 'NF>=2{print $(NF-1)"/"$NF; next}{print $NF}'
-}
 
 # Is a directory a git work tree with anything uncommitted or untracked? A path
 # that is not even a valid repo (a partial/crashed clone) counts as dirty, so
@@ -123,25 +89,8 @@ tree_is_dirty() {
   [ -n "$(git -C "$path" status --porcelain 2>/dev/null)" ]
 }
 
-# Ensure the shared fetch-only base clone exists, then fetch. Creation uses a
-# temp path + guarded move so two phases racing on the first tick cannot corrupt
-# each other; fetch failures are non-fatal (a slightly stale base still clones).
-ensure_base_clone() {
-  log="$1"
-  mkdir -p "$loops_dir"
-  if [ ! -d "$base_clone/.git" ]; then
-    tmp_base="$base_clone.tmp.$$"
-    rm -rf "$tmp_base"
-    git clone "$repo_url" "$tmp_base" >>"$log" 2>&1
-    if [ ! -d "$base_clone/.git" ]; then
-      mv "$tmp_base" "$base_clone"
-    else
-      rm -rf "$tmp_base"
-    fi
-  fi
-  git -C "$base_clone" fetch --prune origin >>"$log" 2>&1 \
-    || echo "base fetch failed (continuing with cached base)" >>"$log"
-}
+# (ensure_base_clone lives in lib.sh, shared with setup.sh: the guarded-move
+# create + fetch, with git's output redirected to the per-tick log passed below.)
 
 # Write the single terminal status line and echo it (the log tail). Called
 # exactly once per tick.
@@ -182,33 +131,19 @@ extract_status() {
   esac
 }
 
-# Best-effort, per-agent-CLI extraction of the agent's final context-window token
-# count (or the closest figure the CLI reports) from the transcript. Extraction
-# never fails the tick: an unparseable or absent count yields UNKNOWN. Patterns
-# match each CLI's own end-of-run usage reporting; confirm on first live run.
+# Best-effort, strictly per-agent-CLI extraction of the agent's final token count
+# from the transcript, via the one per-agent table (wc_agent). Extraction never
+# fails the tick: an absent or unparseable count — including for an agent the
+# table does not know — yields UNKNOWN. There is no generic any-CLI grep: only a
+# pattern owned by the configured CLI is trusted, so transcript prose that merely
+# mentions "tokens" can never be mistaken for a usage figure.
 extract_tokens() {
-  extract_agent="$1"
-  extract_file="$2"
-  tok=""
-  case "$extract_agent" in
-    claude)
-      # claude reports usage as JSON fields when run with --output-format json;
-      # in plain text mode there is no usage line (-> UNKNOWN).
-      tok="$(grep -Eio '"(input_tokens|total_tokens)"[[:space:]]*:[[:space:]]*[0-9]+' \
-        "$extract_file" 2>/dev/null | grep -Eo '[0-9]+' | tail -n 1 || true)"
-      ;;
-    codex)
-      # codex exec prints a token-usage summary, e.g. "tokens used: 12345".
-      tok="$(grep -Eio 'tokens used[^0-9]*[0-9]+' \
-        "$extract_file" 2>/dev/null | grep -Eo '[0-9]+' | tail -n 1 || true)"
-      ;;
-  esac
-  # Generic fallback for any CLI that labels a token figure differently.
-  if [ -z "$tok" ]; then
-    tok="$(grep -Eio 'tokens?[^0-9]{0,24}[0-9]+' \
-      "$extract_file" 2>/dev/null | grep -Eo '[0-9]+' | tail -n 1 || true)"
-  fi
-  if [ -n "$tok" ]; then printf '%s' "$tok"; else printf 'UNKNOWN'; fi
+  et_agent="$1"
+  et_file="$2"
+  set +e
+  et_tok="$(wc_agent "$et_agent" tokens "$et_file" 2>/dev/null)"
+  set -e
+  if [ -n "$et_tok" ]; then printf '%s' "$et_tok"; else printf 'UNKNOWN'; fi
 }
 
 # --- one tick ----------------------------------------------------------------
@@ -217,9 +152,10 @@ extract_tokens() {
 run_phase() {
   phase="$1"
 
-  tick_path="$loops_dir/$repo-$phase"
-  sandbox_name="$repo-$branch_prefix-$phase"
-  lock="${TMPDIR:-/tmp}/whitecastle-$repo-$phase.lock"
+  # Phase derivations come from the shared lib (single-sourced with setup.sh).
+  tick_path="$(tick_path_for "$phase")"
+  sandbox_name="$(sandbox_for "$phase")"
+  lock="$(lock_path_for "$phase")"
 
   # --- lock: serialize overlapping triggers ---------------------------------
   if ! mkdir "$lock" 2>/dev/null; then
@@ -323,29 +259,23 @@ run_phase() {
   fi
 
   # --- select the phase's agent CLI and optional model pin ------------------
-  case "$phase" in
-    implement) agent="$implement_agent"; model="$implement_model" ;;
-    review)    agent="$review_agent";    model="$review_model" ;;
-    *)         agent=""; model="" ;;
-  esac
+  agent="$(agent_for "$phase")"
+  model="$(model_for "$phase")"
 
-  # Build the argv passed to the agent CLI (everything after sbx's `--`). The
-  # sandbox already knows which agent it runs (baked in at create), so re-attach
-  # by name. A model flag is added ONLY when a per-phase pin is set.
-  case "$agent" in
-    claude)
-      agent_argv=(-p "$prompt" --dangerously-skip-permissions)
-      if [ -n "$model" ]; then agent_argv+=(--model "$model"); fi
-      ;;
-    codex)
-      agent_argv=(exec --dangerously-bypass-approvals-and-sandbox "$prompt")
-      if [ -n "$model" ]; then agent_argv+=(-m "$model"); fi
-      ;;
-    *)
-      log_status BLOCKED "unknown agent '$agent' for $phase (expected claude or codex)"
-      return 0
-      ;;
-  esac
+  # Build the argv passed to the agent CLI (everything after sbx's `--`) via the
+  # one per-agent table in the lib, which sets WC_AGENT_ARGV. The sandbox already
+  # knows which agent it runs (baked in at create), so re-attach by name; a model
+  # flag is added ONLY when a per-phase pin is set. An agent the table does not
+  # know returns non-zero, and the tick ends BLOCKED rather than dispatching.
+  set +e
+  wc_agent "$agent" argv "$prompt" "$model"
+  agent_argv_rc=$?
+  set -e
+  if [ "$agent_argv_rc" -ne 0 ]; then
+    log_status BLOCKED "unknown agent '$agent' for $phase (expected claude or codex)"
+    return 0
+  fi
+  agent_argv=("${WC_AGENT_ARGV[@]}")
 
   # --- run the agent, re-attached to the phase's named sandbox --------------
   # The transcript is captured to a sidecar (never folded into the log) so the
@@ -397,7 +327,7 @@ block_missing_config() {
 # --- dispatch ----------------------------------------------------------------
 # Each phase runs in its own subshell so its lock trap and vars are isolated.
 main() {
-  if [ "$config_ok" -ne 1 ]; then
+  if [ "$WC_CONFIG_OK" -ne 1 ]; then
     block_missing_config "$@"
     return 0
   fi
