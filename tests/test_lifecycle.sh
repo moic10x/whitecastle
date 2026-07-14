@@ -325,4 +325,93 @@ tc_clean_tick_path_is_removed_not_quarantined() {
   assert_eq "$(git -C "$tick" status --porcelain)" "" "fresh clone is clean"
 }
 
+# A quarantine entry is slug-namespaced: <slug>-<timestamp>-<phase>, so two repos
+# quarantining the same phase in the same second cannot collide, and an operator
+# can tell which repo a quarantined tree came from (issue #11 Gap 3).
+tc_quarantine_entry_is_slug_namespaced() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+
+  tick="$(tickpath implement)"
+  mkdir -p "$HOME/loops"
+  git clone -q "$url" "$tick"
+  printf 'debris\n' >"$tick/UNCOMMITTED.txt"
+
+  run_loop implement >/dev/null 2>&1
+
+  entry="$(find "$HOME/loops/quarantine" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1)"
+  assert_dir_exists "$entry" "a dirty tick path was quarantined"
+  case "$(basename "$entry")" in
+    testrepo-[0-9]*-implement) : ;;
+    *) wc_fail "quarantine entry must be <slug>-<timestamp>-<phase>, got $(basename "$entry")" ;;
+  esac
+}
+
+# --- slug collision guard: base clone origin must match (issue #11 Gap 1) -----
+
+# If two installations collide on one slug they share ~/loops/<slug>-base. A
+# pre-existing base clone whose origin is a DIFFERENT repo means exactly that
+# collision: the tick must end BLOCKED (loud, logged) rather than fetch/serve the
+# other repo's code, and must leave the colliding clone untouched.
+tc_base_clone_origin_mismatch_blocks_tick() {
+  url_a="$(wc_make_fixture_repo repoA)"
+  url_b="$(wc_make_fixture_repo repoB)"
+  wc_set_config REPO_URL "$url_b"
+  printf '1\n' | wc_stub_stdout gh          # non-empty queue -> reach ensure_base_clone
+
+  # Seed the shared base clone from repo A (the OTHER installation's repo).
+  mkdir -p "$HOME/loops"
+  git clone -q "$url_a" "$HOME/loops/testrepo-base"
+
+  run_loop implement >/dev/null 2>&1
+
+  log="$(phase_log implement)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: BLOCKED"
+  assert_one_loop_status "$log"
+  # The colliding base clone still points at repo A — never re-pointed/overwritten.
+  assert_eq "$(git -C "$HOME/loops/testrepo-base" remote get-url origin)" "$url_a" "colliding base clone left untouched"
+  # No fresh tick clone was stood up on a blocked base.
+  assert_no_dir "$(tickpath implement)" "a blocked base clone must not clone the tick path"
+}
+
+# The reverse: a base clone whose origin DOES match this install's REPO_URL is not
+# a collision — the tick proceeds normally to a fresh clone.
+tc_base_clone_matching_origin_proceeds() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  printf 'LOOP_STATUS: DONE\n' | wc_stub_stdout sbx
+
+  mkdir -p "$HOME/loops"
+  git clone -q "$url" "$HOME/loops/testrepo-base"   # origin already matches
+
+  run_loop implement >/dev/null 2>&1
+
+  log="$(phase_log implement)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: DONE"
+  assert_dir_exists "$(tickpath implement)/.git"
+}
+
+# --- slug derivation: blank REPO_SLUG defaults to the repo basename (Gap 2) ---
+
+# A blank REPO_SLUG with a set REPO_URL must resolve to the repo basename, so two
+# installs of different repos never silently share one namespace — NOT the literal
+# 'whitecastle'. Observable via the per-repo log dir the tick writes under.
+tc_blank_slug_derives_from_https_url() {
+  wc_set_config REPO_SLUG ""
+  wc_set_config REPO_URL "https://github.com/acme/widgets"
+  run_loop implement >/dev/null 2>&1
+  assert_dir_exists "$HOME/.whitecastle/widgets/logs" "log dir namespaced by URL-derived slug"
+  assert_no_dir "$HOME/.whitecastle/whitecastle/logs" "blank slug must not fall back to the literal"
+}
+
+tc_blank_slug_derives_from_scp_url() {
+  wc_set_config REPO_SLUG ""
+  wc_set_config REPO_URL "git@github.com:acme/gadgets.git"
+  run_loop implement >/dev/null 2>&1
+  assert_dir_exists "$HOME/.whitecastle/gadgets/logs" "scp-form URL derives slug to basename"
+  assert_no_dir "$HOME/.whitecastle/whitecastle/logs" "blank slug must not fall back to the literal"
+}
+
 wc_run_file

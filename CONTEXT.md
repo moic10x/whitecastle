@@ -66,8 +66,9 @@ The named, persistent sbx Docker sandbox the loop runs agents in (auth lives in 
 container filesystem). Distinct from the user's interactive sandboxes.
 
 **Quarantine**:
-Where a dirty tick path is moved (`~/loops/quarantine/<timestamp>/`) before
-re-cloning, preserving crash debris for audit instead of discarding it.
+Where a dirty tick path is moved (`~/loops/quarantine/<slug>-<timestamp>-<phase>/`)
+before re-cloning, preserving crash debris for audit instead of discarding it. The
+slug prefix keeps two repos' quarantines from colliding on the same machine.
 
 **Prompt template**:
 A phase's instructions (`.whitecastle/prompts/<phase>.md`) — plain,

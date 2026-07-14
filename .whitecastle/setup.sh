@@ -156,7 +156,8 @@ check_prereqs() {
 # keys with defaults, but an install must be explicit about what repo it targets
 # and how it verifies. Defined once here and looped over by both validate_config
 # (wizard) and doctor_config (doctor) so the list never drifts between them.
-# (REPO_SLUG is intentionally not required: it defaults from the repo.)
+# (REPO_SLUG is intentionally not required: wc_load_config defaults it to the repo
+# basename derived from REPO_URL, so a blank slug still yields a per-repo namespace.)
 WC_REQUIRED_KEYS="REPO_URL LABEL_PREFIX BRANCH_PREFIX IMPLEMENT_AGENT REVIEW_AGENT VERIFY_CMDS VERIFY_BASELINE"
 
 # Echo the required keys whose value is empty/unset — each name preceded by a
@@ -208,8 +209,12 @@ EOF
 collect_config() {
   is_interactive || return 0
   say "  collecting config values (Enter keeps the shown default):"
-  REPO_SLUG="$(ask "    repo slug" "${REPO_SLUG:-}")"
   REPO_URL="$(ask "    repo URL" "${REPO_URL:-}")"
+  # Seed the slug default from the repo basename of the URL just entered, so
+  # leaving it blank yields a per-repo namespace, never the shared literal
+  # 'whitecastle' (issue #11). Matches wc_load_config's engine-side default.
+  cc_nwo="$(repo_nwo_from_url "$REPO_URL")"
+  REPO_SLUG="$(ask "    repo slug" "${REPO_SLUG:-${cc_nwo##*/}}")"
   LABEL_PREFIX="$(ask "    label prefix" "${LABEL_PREFIX:-}")"
   BRANCH_PREFIX="$(ask "    branch prefix" "${BRANCH_PREFIX:-}")"
   IMPLEMENT_AGENT="$(ask "    implement agent (claude|codex)" "${IMPLEMENT_AGENT:-}")"
@@ -438,6 +443,16 @@ wizard() {
   say ""
 
   say "== filesystem layout =="
+  # Slug-collision guard (issue #11): if ~/loops/<slug>-base already exists but
+  # points at a different repo, another installation owns this slug. Refuse to
+  # build any state, naming BOTH URLs, rather than fetch/serve the wrong repo.
+  if wiz_conflict="$(base_clone_conflict)"; then
+    err "base clone $base_clone already exists for a DIFFERENT repo:"
+    err "  this install targets : $repo_url"
+    err "  existing clone origin: $wiz_conflict"
+    err "slug '$repo_slug' collides with another White Castle installation — set a unique REPO_SLUG in $WC_CONFIG and re-run. No changes made."
+    exit 1
+  fi
   say "  ensuring fetch-only base clone -> $base_clone"
   ensure_base_clone /dev/null
   ensure_tick_path implement
