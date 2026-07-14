@@ -224,7 +224,8 @@ run_phase() {
   # move/re-clone under it so the container is not holding the old tree. Its
   # output is discarded (not folded into the log) so nothing it prints can be
   # mistaken for the agent transcript we grep later. Verified shape
-  # (docs/cli-shapes.md): `sbx stop SANDBOX` takes the sandbox as a positional —
+  # (docs/cli-shapes.md in the White Castle source repo): `sbx stop SANDBOX`
+  # takes the sandbox as a positional —
   # there is no --name flag on `sbx stop` (unlike `sbx run`).
   if ! sbx stop "$sandbox_name" >/dev/null 2>&1; then
     echo "sbx stop returned non-zero (sandbox may not exist yet)" >>"$log"
@@ -285,7 +286,8 @@ run_phase() {
 
   # --- run the agent, re-attached to the phase's named sandbox --------------
   # `sbx run --name <sandbox> -- <agent argv>` is the verified re-attach shape
-  # (docs/cli-shapes.md): the agent is read from the sandbox spec, so only --name
+  # (docs/cli-shapes.md in the White Castle source repo): the agent is read from
+  # the sandbox spec, so only --name
   # and the post-`--` agent argv are passed. The transcript is captured to a
   # sidecar (never folded into the log) so the agent's own LOOP_STATUS lines
   # cannot be confused with the engine's single terminal one. The agent's exit
@@ -317,10 +319,18 @@ block_missing_config() {
   if [ "$#" -eq 0 ]; then
     set -- implement review
   fi
+  # An unknown phase must fail as loudly here as it does with a valid config
+  # (main's dispatch): a bogus phase is never a silent exit-0 death — it is
+  # rejected on stderr and the whole invocation exits non-zero (rc 2).
+  bmc_rc=0
   for bmc_phase in "$@"; do
     case "$bmc_phase" in
       implement | review) : ;;
-      *) continue ;;
+      *)
+        echo "unknown phase: $bmc_phase (expected implement or review, or no argument)" >&2
+        bmc_rc=2
+        continue
+        ;;
     esac
     mkdir -p "$log_dir"
     bmc_log="$log_dir/$(date +%Y%m%d-%H%M%S)-$bmc_phase.log"
@@ -331,14 +341,21 @@ block_missing_config() {
     } >>"$bmc_log"
     tail -n 1 "$bmc_log"
   done
+  return "$bmc_rc"
 }
 
 # --- dispatch ----------------------------------------------------------------
 # Each phase runs in its own subshell so its lock trap and vars are isolated.
 main() {
   if [ "$WC_CONFIG_OK" -ne 1 ]; then
+    # Preserve block_missing_config's exit code: a known phase logs a BLOCK and
+    # returns 0, but an unknown phase returns non-zero so a bogus phase can never
+    # exit 0 silently.
+    set +e
     block_missing_config "$@"
-    return 0
+    bmc_main_rc=$?
+    set -e
+    return "$bmc_main_rc"
   fi
 
   if [ "$#" -eq 0 ]; then

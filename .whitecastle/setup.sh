@@ -159,12 +159,22 @@ check_prereqs() {
 # (REPO_SLUG is intentionally not required: it defaults from the repo.)
 WC_REQUIRED_KEYS="REPO_URL LABEL_PREFIX BRANCH_PREFIX IMPLEMENT_AGENT REVIEW_AGENT VERIFY_CMDS VERIFY_BASELINE"
 
+# Echo the required keys whose value is empty/unset — each name preceded by a
+# space, so the result reads as "$WC_CONFIG missing:$list" — or nothing when all
+# are set. The single missing-key scan shared by validate_config (wizard) and
+# doctor_config (doctor); callers have run load_config, so the config values are
+# in scope for the indirect expansion.
+wc_missing_required_keys() {
+  mrk_missing=""
+  for mrk_key in $WC_REQUIRED_KEYS; do
+    [ -n "${!mrk_key:-}" ] || mrk_missing="$mrk_missing $mrk_key"
+  done
+  printf '%s' "$mrk_missing"
+}
+
 # Any required value left blank stops the wizard before any mutation.
 validate_config() {
-  vc_missing=""
-  for vc_key in $WC_REQUIRED_KEYS; do
-    [ -n "${!vc_key:-}" ] || vc_missing="$vc_missing $vc_key"
-  done
+  vc_missing="$(wc_missing_required_keys)"
   if [ -n "$vc_missing" ]; then
     case " $vc_missing " in
       *" REPO_URL "*) err "REPO_URL is empty — set it in $WC_CONFIG" ;;
@@ -485,10 +495,7 @@ doctor_config() {
     return 0
   fi
   say "  ok   config present ($WC_CONFIG)"
-  dc_missing=""
-  for dc_key in $WC_REQUIRED_KEYS; do
-    [ -n "${!dc_key:-}" ] || dc_missing="$dc_missing $dc_key"
-  done
+  dc_missing="$(wc_missing_required_keys)"
   if [ -n "$dc_missing" ]; then
     warn "  FAIL config missing required value(s):$dc_missing"
     problems=$((problems + 1))

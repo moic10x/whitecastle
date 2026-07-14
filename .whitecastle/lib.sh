@@ -136,7 +136,8 @@ ensure_base_clone() {
 # the tick BLOCKED, and token extraction is strictly per-agent-CLI.
 #
 # Every argv and token shape below is verified against the live CLIs and written
-# down in docs/cli-shapes.md (with versions). Re-verify and update that doc, then
+# down in docs/cli-shapes.md in the White Castle source repo (with versions).
+# Re-verify and update that doc, then
 # this table, whenever a CLI changes — the shapes are verified, never guessed.
 #
 #   wc_agent <agent> argv    <prompt> <model>  -> sets array WC_AGENT_ARGV
@@ -171,7 +172,8 @@ wc_agent() {
     codex)
       case "$wc_ag_op" in
         argv)
-          # codex: headless prompt via `exec`. Verified shape (cli-shapes.md):
+          # codex: headless prompt via `exec`. Verified shape (cli-shapes.md in
+          # the White Castle source repo):
           # `codex exec [OPTIONS] [PROMPT]` — a model pin's -m is an OPTION and
           # goes BEFORE the positional prompt, never after it.
           WC_AGENT_ARGV=(exec --dangerously-bypass-approvals-and-sandbox)
