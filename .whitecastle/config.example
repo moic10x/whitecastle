@@ -1,17 +1,17 @@
 # White Castle payload config — copy to `config` and edit per target repo.
 #
-# Seed for the tick lifecycle (issue #3) plus agent invocation and prompt
-# rendering (issue #4). Issue #5 completes it with the target repo's real values.
-# Sourced by loop.sh as shell.
+# Filled in with the target repo's real values (my-repo). Copy this file to
+# `config` alongside it and adjust for your own target repo. Sourced by loop.sh
+# as shell, so every value is a plain shell assignment.
 
-# Short slug used in paths and log directories (e.g. ~/.whitecastle/<REPO_SLUG>/,
-# ~/loops/<REPO_SLUG>-base, ~/loops/<REPO_SLUG>-implement).
-REPO_SLUG="whitecastle"
+# Short slug used in paths and log directories (e.g. ~/.whitecastle/<slug>/,
+# ~/loops/<slug>-base, ~/loops/<slug>-implement).
+REPO_SLUG="my-repo"
 
 # The target repo's clone URL. The base clone is created from it, and every tick
 # re-points its fresh clone's origin at it so the agent's push/gh reach the real
 # remote. Use the form your host's gh/git is authenticated for.
-REPO_URL="https://github.com/OWNER/REPO"
+REPO_URL="https://github.com/your-org/your-repo"
 
 # GitHub-visible brand. LABEL_PREFIX drives AFK:implement / AFK:review / AFK:blocked;
 # BRANCH_PREFIX drives afk/<n>-slug branches. Both are configurable.
@@ -22,7 +22,6 @@ BRANCH_PREFIX="afk"
 # One of: claude | codex. The setup wizard bakes each into its phase's loop
 # sandbox (`sbx create --name <sbx> <agent> <tick-path>`) and verifies that
 # agent's credentials inside the sandbox; the engine invokes it at tick time.
-# (Issue #5 confirms the target repo's choices.)
 IMPLEMENT_AGENT="claude"
 REVIEW_AGENT="codex"
 
@@ -33,6 +32,5 @@ REVIEW_MODEL=""
 
 # Verification the implement prompt tells the agent to run before committing, and
 # the expected green baseline. Substituted into the prompt at render time.
-# (Issue #5 fills the target repo's real commands and baseline.)
-VERIFY_CMDS=""
-VERIFY_BASELINE=""
+VERIFY_CMDS="python -m compileall -q src plugins tests && python -m pytest -q"
+VERIFY_BASELINE="308 passed, 1 skipped"
