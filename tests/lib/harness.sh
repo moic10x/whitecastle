@@ -1,0 +1,101 @@
+# shellcheck shell=bash
+#
+# Hermetic test harness for White Castle payload scripts (bash 3.2 compatible).
+#
+# The design ratifies exactly one testing seam: run payload scripts as black-box
+# subprocesses in an environment where every external system is either real-and-
+# harmless (git, against local file:// fixtures) or a journaling stub (sbx, gh,
+# docker, launchctl, agent CLIs). Tests assert only externally observable
+# behaviour — issued commands, files left behind, the log tail — never internals.
+#
+# Per test, wc_setup_env builds a throwaway world:
+#   * $HOME    -> temp dir (tick paths, quarantine, logs land here)
+#   * $TMPDIR  -> temp dir (locks land here)
+#   * PATH     -> stub bin prepended (git is deliberately NOT stubbed)
+#   * WC_CONFIG-> a test config file
+#   * WC_JOURNAL / WC_STUB_CTL -> stub journal + per-case scripted responses
+# and wc_teardown_env removes it. Because HOME/TMPDIR/PATH are redirected, no
+# test run can create a sandbox, touch real gh, or load a schedule.
+
+WC_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WC_TESTS_DIR="$(cd "$WC_LIB_DIR/.." && pwd)"
+# WC_REPO_ROOT is consumed by test files that source this lib, not here.
+# shellcheck disable=SC2034
+WC_REPO_ROOT="$(cd "$WC_TESTS_DIR/.." && pwd)"
+WC_STUBS_SRC="$WC_TESTS_DIR/stubs"
+
+# Build a fresh hermetic world and export its coordinates. Call once per test,
+# ideally inside a subshell so the exports die with the test.
+wc_setup_env() {
+  WC_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/wc-test.XXXXXX")"
+  export WC_ROOT
+
+  export HOME="$WC_ROOT/home"
+  export TMPDIR="$WC_ROOT/tmp"
+  mkdir -p "$HOME" "$TMPDIR"
+
+  export WC_JOURNAL="$WC_ROOT/journal"
+  : >"$WC_JOURNAL"
+  export WC_STUB_CTL="$WC_ROOT/stubctl"
+  mkdir -p "$WC_STUB_CTL"
+
+  export PATH="$WC_STUBS_SRC:$PATH"
+
+  export WC_CONFIG="$WC_ROOT/config"
+  wc_write_test_config "$WC_CONFIG"
+}
+
+wc_teardown_env() {
+  if [ -n "${WC_ROOT:-}" ] && [ -d "${WC_ROOT:-}" ]; then
+    rm -rf "$WC_ROOT"
+  fi
+}
+
+# A minimal test config matching the skeleton's needs. Later tickets extend this
+# in lockstep with config.example.
+wc_write_test_config() {
+  cat >"$1" <<'EOF'
+REPO_SLUG="testrepo"
+LABEL_PREFIX="AFK"
+BRANCH_PREFIX="afk"
+EOF
+}
+
+# --- stub control: choose scripted responses per case ------------------------
+
+# wc_stub_stdout <tool>  (content read from stdin)
+wc_stub_stdout() {
+  cat >"$WC_STUB_CTL/$1.out"
+}
+
+# wc_stub_exit <tool> <code>
+wc_stub_exit() {
+  printf '%s' "$2" >"$WC_STUB_CTL/$1.exit"
+}
+
+# Print the raw stub journal.
+wc_journal() {
+  cat "$WC_JOURNAL"
+}
+
+# --- git fixtures: real git, local file:// remotes ---------------------------
+
+# wc_make_fixture_repo <name>  -> prints a file:// URL to a bare remote seeded
+# with one commit on main. git is real; nothing leaves the temp world.
+wc_make_fixture_repo() {
+  name="$1"
+  base="$WC_ROOT/fixtures/$name"
+  remote="$base/remote.git"
+  seed="$base/seed"
+  mkdir -p "$base"
+
+  git init -q -b main --bare "$remote"
+  git init -q -b main "$seed"
+  printf '# %s\n' "$name" >"$seed/README.md"
+  git -C "$seed" -c user.email=harness@test -c user.name=harness add README.md
+  git -C "$seed" -c user.email=harness@test -c user.name=harness commit -q -m "init"
+  git -C "$seed" remote add origin "$remote"
+  git -C "$seed" -c user.email=harness@test -c user.name=harness push -q origin main
+
+  printf 'file://%s' "$remote"
+}
