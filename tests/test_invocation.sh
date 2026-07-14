@@ -58,14 +58,23 @@ tc_render_preserves_literal_shell_vars() {
   assert_contains "$j" "TITLE" "literal \$TITLE preserved"
 }
 
-# No declared variable is left unexpanded: none of their NAMES appear in output
-# (a leftover ${NAME} would carry the name; a substituted value never does).
+# Render completeness: NO declared whitelist variable is left unexpanded in
+# EITHER rendered prompt. The list below is the full WC_RENDER_WHITELIST from
+# loop.sh — REPO_URL included (both prompts reference it; an earlier version of
+# this test omitted it, leaving one declared variable unchecked). None of their
+# NAMES may appear in the journaled agent argv: a leftover ${NAME} would carry
+# the name through, while a fully substituted value never does. Both phases are
+# dispatched against one fixture so both rendered prompts land in the journal.
 tc_render_leaves_no_declared_var_unexpanded() {
-  prime_dispatch implement "LOOP_STATUS: DONE"
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  printf 'LOOP_STATUS: DONE' | wc_stub_stdout sbx
   run_loop implement >/dev/null 2>&1
+  run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
-  for v in LABEL_PREFIX BRANCH_PREFIX REPO_SLUG VERIFY_CMDS VERIFY_BASELINE; do
-    assert_not_contains "$j" "$v" "declared var $v must be fully substituted"
+  for v in REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL VERIFY_CMDS VERIFY_BASELINE; do
+    assert_not_contains "$j" "$v" "declared var $v must be fully substituted in both prompts"
   done
 }
 
@@ -143,6 +152,20 @@ tc_no_model_pin_omits_flag() {
   prime_dispatch implement "LOOP_STATUS: DONE"
   run_loop implement >/dev/null 2>&1
   assert_not_contains "$(wc_journal)" "--model" "no pin => no model flag"
+}
+
+# codex's -m is an OPTION and must precede the positional prompt, per the verified
+# `codex exec [OPTIONS] [PROMPT]` shape (docs/cli-shapes.md) — not appended after
+# it. The prompt is journaled %q-quoted as a single token, so if -m were placed
+# after the prompt this exact adjacency (bypass flag immediately followed by -m)
+# would not appear: the prompt token would sit between them.
+tc_codex_model_pin_precedes_prompt() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  wc_set_config REVIEW_MODEL "review-pinned"
+  run_loop review >/dev/null 2>&1
+  assert_journal_contains \
+    "--dangerously-bypass-approvals-and-sandbox -m review-pinned" \
+    "codex -m sits before the positional prompt"
 }
 
 # An agent the per-agent table does not know ends the tick BLOCKED and dispatches

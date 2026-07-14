@@ -127,6 +127,10 @@ ensure_base_clone() {
 # any operation: an unknown configured agent returns non-zero so the caller ends
 # the tick BLOCKED, and token extraction is strictly per-agent-CLI.
 #
+# Every argv and token shape below is verified against the live CLIs and written
+# down in docs/cli-shapes.md (with versions). Re-verify and update that doc, then
+# this table, whenever a CLI changes — the shapes are verified, never guessed.
+#
 #   wc_agent <agent> argv    <prompt> <model>  -> sets array WC_AGENT_ARGV
 #   wc_agent <agent> tokens  <transcript>      -> prints the token count (or nothing)
 #   wc_agent <agent> credfile                  -> prints the in-container cred path
@@ -159,9 +163,12 @@ wc_agent() {
     codex)
       case "$wc_ag_op" in
         argv)
-          # codex: headless prompt via `exec`; a model pin adds -m.
-          WC_AGENT_ARGV=(exec --dangerously-bypass-approvals-and-sandbox "$1")
+          # codex: headless prompt via `exec`. Verified shape (cli-shapes.md):
+          # `codex exec [OPTIONS] [PROMPT]` — a model pin's -m is an OPTION and
+          # goes BEFORE the positional prompt, never after it.
+          WC_AGENT_ARGV=(exec --dangerously-bypass-approvals-and-sandbox)
           if [ -n "$2" ]; then WC_AGENT_ARGV+=(-m "$2"); fi
+          WC_AGENT_ARGV+=("$1")
           ;;
         tokens)
           # codex exec prints a token-usage summary, e.g. "tokens used: 12345".

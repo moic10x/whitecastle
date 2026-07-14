@@ -214,8 +214,9 @@ tc_nonempty_queue_prepares_fresh_clone() {
   assert_dir_exists "$HOME/loops/testrepo-base/.git"
   # origin must point at the real repo, not the base clone.
   assert_eq "$(git -C "$tick" remote get-url origin)" "$url" "origin re-pointed at repo URL"
-  # the phase sandbox was stopped before re-clone.
-  assert_journal_contains "sbx stop --name testrepo-afk-implement"
+  # the phase sandbox was stopped before re-clone (verified shape: positional,
+  # no --name — see docs/cli-shapes.md).
+  assert_journal_contains "sbx stop testrepo-afk-implement"
   log="$(phase_log implement)"
   assert_one_loop_status "$log"
   assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: DONE"
