@@ -40,6 +40,9 @@ phase_log() {
   find "$(logdir)" -name "*-$1.log" 2>/dev/null | sort | tail -n 1
 }
 
+# A phase's stable tick path in the throwaway $HOME (config uses REPO_SLUG=testrepo).
+tickpath() { echo "$HOME/loops/testrepo-$1"; }
+
 # Build a fresh hermetic world and export its coordinates. Call once per test,
 # ideally inside a subshell so the exports die with the test.
 wc_setup_env() {
@@ -67,14 +70,15 @@ wc_teardown_env() {
   fi
 }
 
-# A minimal test config, kept in lockstep with config.example. REPO_URL starts
-# empty; clone tests point it at a fixture via wc_set_config. Agent/model/verify
-# keys mirror the payload config so rendering and dispatch have inputs; tests
-# override any of them per case via wc_set_config.
+# A minimal test config, kept in lockstep with config.example. REPO_URL carries a
+# parseable placeholder so the empty-queue gate can derive an owner/name and reach
+# an IDLE verdict; clone tests point it at a real file:// fixture via wc_set_config,
+# and gate-emptiness tests blank it explicitly. Agent/model/verify keys mirror the
+# payload config so rendering and dispatch have inputs; tests override per case.
 wc_write_test_config() {
   cat >"$1" <<'EOF'
 REPO_SLUG="testrepo"
-REPO_URL=""
+REPO_URL="https://github.com/testorg/testrepo"
 LABEL_PREFIX="AFK"
 BRANCH_PREFIX="afk"
 IMPLEMENT_AGENT="claude"

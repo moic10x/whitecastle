@@ -86,37 +86,45 @@ model_for() {
 }
 
 # --- owner/name from a clone URL, for `gh --repo` ----------------------------
-# Tolerates a trailing .git and any scheme; empty in => empty out, so a gate can
-# fall back to a bare query rather than pass an empty --repo.
+# Handles both remote forms the host's git/gh may be authenticated for:
+#   * https://host/owner/repo(.git)        (host separated by '/')
+#   * scp-style git@host:owner/repo(.git)  (host separated by ':')
+# Tolerates a trailing .git, any scheme, and an embedded user@. Empty in =>
+# empty out, so a caller can detect an underivable URL and refuse to run rather
+# than query the wrong repo.
 repo_nwo_from_url() {
   rn_u="${1%.git}"
-  rn_u="${rn_u#*://}"                              # drop scheme://
-  case "$rn_u" in */*) rn_u="${rn_u#*/}" ;; esac   # drop host
+  rn_u="${rn_u#*://}"          # drop scheme:// (https://, ssh://) if present
+  rn_u="${rn_u#*@}"            # drop any user@ (git@host:..., https://user@host/...)
+  case "$rn_u" in
+    *:*) rn_u="${rn_u#*:}" ;;  # scp-style host:owner/repo -> drop the host:
+    */*) rn_u="${rn_u#*/}" ;;  # https host/owner/repo     -> drop the host/
+  esac
   printf '%s' "$rn_u" | awk -F/ 'NF>=2{print $(NF-1)"/"$NF; next}{print $NF}'
 }
 
 # --- base clone --------------------------------------------------------------
-# ensure_base_clone <dest>  — ensure the shared fetch-only base clone exists,
+# ensure_base_clone <log>  — ensure the shared fetch-only base clone exists,
 # then fetch. Creation uses a temp path + guarded move so two phases racing on
 # the first tick cannot corrupt each other (the safer of the two historical
-# definitions). git's own output is redirected to <dest> — a per-tick log for
+# definitions). git's own output is redirected to <log> — a per-tick log for
 # the engine, /dev/null for the wizard. A fetch failure is non-fatal: a slightly
 # stale base still clones fresh.
 ensure_base_clone() {
-  ebc_dest="$1"
+  ebc_log="$1"
   mkdir -p "$loops_dir"
   if [ ! -d "$base_clone/.git" ]; then
     ebc_tmp="$base_clone.tmp.$$"
     rm -rf "$ebc_tmp"
-    git clone "$repo_url" "$ebc_tmp" >>"$ebc_dest" 2>&1
+    git clone "$repo_url" "$ebc_tmp" >>"$ebc_log" 2>&1
     if [ ! -d "$base_clone/.git" ]; then
       mv "$ebc_tmp" "$base_clone"
     else
       rm -rf "$ebc_tmp"
     fi
   fi
-  git -C "$base_clone" fetch --prune origin >>"$ebc_dest" 2>&1 \
-    || echo "base fetch failed (continuing with cached base)" >>"$ebc_dest"
+  git -C "$base_clone" fetch --prune origin >>"$ebc_log" 2>&1 \
+    || echo "base fetch failed (continuing with cached base)" >>"$ebc_log"
 }
 
 # --- the one per-agent table -------------------------------------------------

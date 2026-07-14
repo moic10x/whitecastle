@@ -16,11 +16,10 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=tests/lib/framework.sh
 . "$DIR/lib/framework.sh"
 
-# logdir, assert_dir_exists and assert_no_dir are shared (harness.sh / assert.sh).
-# These derived-name helpers are setup-local. Config uses REPO_SLUG=testrepo, so
-# all names follow from it.
+# logdir, tickpath (harness.sh), assert_dir_exists and assert_no_dir (assert.sh)
+# are shared. These derived-name helpers are setup-local. Config uses
+# REPO_SLUG=testrepo, so all names follow from it.
 base_clone() { echo "$HOME/loops/testrepo-base"; }
-tickpath() { echo "$HOME/loops/testrepo-$1"; }
 sandbox() { echo "testrepo-afk-$1"; }
 plist() { echo "$HOME/Library/LaunchAgents/com.whitecastle.testrepo.plist"; }
 
@@ -64,7 +63,9 @@ tc_prereq_gh_unauth_stops_before_mutations() {
 }
 
 tc_prereq_empty_repo_url_stops() {
-  # Default test config leaves REPO_URL empty; install without a fixture.
+  # Explicitly blank REPO_URL (the default config carries a placeholder); install
+  # without a fixture so validation is what stops the wizard.
+  wc_set_config REPO_URL ""
   setup="$(wc_install_payload)"
   set +e
   out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
@@ -269,26 +270,54 @@ EOF
   printf '%s' "$setup"
 }
 
-# A fresh install (config absent) creates it from config.example before any state.
+# A fresh install (config absent) creates the config from config.example before
+# any state (the create precedes validation, which then stops the run).
 tc_wizard_creates_config_from_example_when_missing() {
   setup="$(install_with_hermetic_example)"
   cfg="$HOME/fresh-config"
   [ ! -f "$cfg" ] || wc_fail "precondition: config must not exist yet"
-  WC_CONFIG="$cfg" WC_ASSUME_YES=1 WC_CLOCK=manual bash "$setup" >/dev/null 2>&1
+  # Identity is blanked in the created copy, so the run stops at validation;
+  # the config file is still created (that is the point here).
+  WC_CONFIG="$cfg" WC_ASSUME_YES=1 WC_CLOCK=manual bash "$setup" >/dev/null 2>&1 || true
   assert_file_exists "$cfg"
   assert_contains "$(cat "$cfg")" "SENTINEL-FROM-EXAMPLE" "config created from config.example"
 }
 
-# Config is created before the clock: the plist's WC_CONFIG points at a file that
-# already exists by the time the clock is installed.
-tc_wizard_creates_config_before_clock() {
-  setup="$(install_with_hermetic_example)"
+# A non-interactive fresh install must NOT silently proceed against config.example's
+# shipped customer-#1 identity: creating the config from config.example blanks
+# REPO_URL/REPO_SLUG, so validation stops the wizard before any mutation (no
+# clone, sandbox, labels, or clock).
+tc_wizard_fresh_install_from_example_stops_before_mutation() {
+  setup="$(install_with_hermetic_example)"   # config.example carries a real REPO_URL
   cfg="$HOME/fresh-config"
-  WC_CONFIG="$cfg" WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
+  [ ! -f "$cfg" ] || wc_fail "precondition: config must not exist yet"
+  set +e
+  out="$(WC_CONFIG="$cfg" WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "a fresh non-interactive install must stop at validation"
   assert_file_exists "$cfg"
+  assert_contains "$(cat "$cfg")" 'REPO_URL=""' "created config blanks REPO_URL"
+  assert_contains "$out" "REPO_URL is empty" "stops at REPO_URL validation"
+  assert_not_contains "$(wc_journal)" "gh issue list" "no queue query before validation"
+  assert_not_contains "$(wc_journal)" "sbx create" "no sandbox before validation"
+  assert_not_contains "$(wc_journal)" "gh label create" "no labels before validation"
+  assert_not_contains "$(wc_journal)" "launchctl load" "no clock before validation"
+  assert_no_dir "$(base_clone)" "no base clone before validation"
+  assert_no_dir "$(tickpath implement)" "no tick path before validation"
+  [ ! -f "$(plist)" ] || wc_fail "no clock installed before validation"
+}
+
+# Config is created before the clock: when the wizard reaches the clock, the
+# plist's WC_CONFIG points at a file that already exists. A pre-existing valid
+# config (fixture identity) lets the run proceed all the way to the clock.
+tc_wizard_creates_config_before_clock() {
+  setup="$(install_with_fixture)"   # valid config already present at $WC_CONFIG
+  WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
   p="$(plist)"
   assert_file_exists "$p"
-  assert_contains "$(cat "$p")" "$cfg" "plist WC_CONFIG points at the created config"
+  assert_contains "$(cat "$p")" "$WC_CONFIG" "plist WC_CONFIG points at the config"
+  assert_file_exists "$WC_CONFIG"
 }
 
 # A blank REQUIRED value (not just REPO_URL) stops the wizard before any mutation.

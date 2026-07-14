@@ -152,18 +152,19 @@ check_prereqs() {
 # the time the clock is installed.
 # =============================================================================
 
-# Required config values. Any left blank stops the wizard before any mutation
-# (loop.sh tolerates absent keys with defaults, but an installation must be
-# explicit about what repo it targets and how it verifies).
+# The config keys an installation must set explicitly. loop.sh tolerates absent
+# keys with defaults, but an install must be explicit about what repo it targets
+# and how it verifies. Defined once here and looped over by both validate_config
+# (wizard) and doctor_config (doctor) so the list never drifts between them.
+# (REPO_SLUG is intentionally not required: it defaults from the repo.)
+WC_REQUIRED_KEYS="REPO_URL LABEL_PREFIX BRANCH_PREFIX IMPLEMENT_AGENT REVIEW_AGENT VERIFY_CMDS VERIFY_BASELINE"
+
+# Any required value left blank stops the wizard before any mutation.
 validate_config() {
   vc_missing=""
-  [ -n "${REPO_URL:-}" ] || vc_missing="$vc_missing REPO_URL"
-  [ -n "${LABEL_PREFIX:-}" ] || vc_missing="$vc_missing LABEL_PREFIX"
-  [ -n "${BRANCH_PREFIX:-}" ] || vc_missing="$vc_missing BRANCH_PREFIX"
-  [ -n "${IMPLEMENT_AGENT:-}" ] || vc_missing="$vc_missing IMPLEMENT_AGENT"
-  [ -n "${REVIEW_AGENT:-}" ] || vc_missing="$vc_missing REVIEW_AGENT"
-  [ -n "${VERIFY_CMDS:-}" ] || vc_missing="$vc_missing VERIFY_CMDS"
-  [ -n "${VERIFY_BASELINE:-}" ] || vc_missing="$vc_missing VERIFY_BASELINE"
+  for vc_key in $WC_REQUIRED_KEYS; do
+    [ -n "${!vc_key:-}" ] || vc_missing="$vc_missing $vc_key"
+  done
   if [ -n "$vc_missing" ]; then
     case " $vc_missing " in
       *" REPO_URL "*) err "REPO_URL is empty — set it in $WC_CONFIG" ;;
@@ -221,8 +222,14 @@ ensure_config() {
       err "config.example not found at $example_path — cannot create $WC_CONFIG"
       exit 1
     fi
-    cp "$example_path" "$WC_CONFIG"
-    say "  created $WC_CONFIG from config.example"
+    # config.example ships the target repo's real identity values. Blank REPO_URL and
+    # REPO_SLUG in the created copy so a non-interactive fresh install (no tty,
+    # collect_config a no-op) stops at validation instead of silently running
+    # against the wrong repo; the other defaults (prefixes, agents, verify) are
+    # copied through as a useful starting point.
+    sed -E 's/^REPO_URL=.*/REPO_URL=""/; s/^REPO_SLUG=.*/REPO_SLUG=""/' \
+      "$example_path" >"$WC_CONFIG"
+    say "  created $WC_CONFIG from config.example (identity blanked — set REPO_URL and REPO_SLUG)"
   else
     say "  using existing config: $WC_CONFIG"
   fi
@@ -479,13 +486,9 @@ doctor_config() {
   fi
   say "  ok   config present ($WC_CONFIG)"
   dc_missing=""
-  [ -n "${REPO_URL:-}" ] || dc_missing="$dc_missing REPO_URL"
-  [ -n "${LABEL_PREFIX:-}" ] || dc_missing="$dc_missing LABEL_PREFIX"
-  [ -n "${BRANCH_PREFIX:-}" ] || dc_missing="$dc_missing BRANCH_PREFIX"
-  [ -n "${IMPLEMENT_AGENT:-}" ] || dc_missing="$dc_missing IMPLEMENT_AGENT"
-  [ -n "${REVIEW_AGENT:-}" ] || dc_missing="$dc_missing REVIEW_AGENT"
-  [ -n "${VERIFY_CMDS:-}" ] || dc_missing="$dc_missing VERIFY_CMDS"
-  [ -n "${VERIFY_BASELINE:-}" ] || dc_missing="$dc_missing VERIFY_BASELINE"
+  for dc_key in $WC_REQUIRED_KEYS; do
+    [ -n "${!dc_key:-}" ] || dc_missing="$dc_missing $dc_key"
+  done
   if [ -n "$dc_missing" ]; then
     warn "  FAIL config missing required value(s):$dc_missing"
     problems=$((problems + 1))

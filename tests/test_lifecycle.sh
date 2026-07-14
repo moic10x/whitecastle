@@ -17,11 +17,10 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=tests/lib/framework.sh
 . "$DIR/lib/framework.sh"
 
-# run_loop, logdir, phase_log (harness.sh) and assert_dir_exists / assert_no_dir /
-# assert_one_loop_status (assert.sh) are shared. These two are lifecycle-local.
-# Config uses REPO_SLUG=testrepo, so paths derive from it.
+# run_loop, logdir, phase_log, tickpath (harness.sh) and assert_dir_exists /
+# assert_no_dir / assert_one_loop_status (assert.sh) are shared. lockdir is the
+# only lifecycle-local path helper. Config uses REPO_SLUG=testrepo.
 lockdir() { echo "${TMPDIR%/}/whitecastle-testrepo-$1.lock"; }
-tickpath() { echo "$HOME/loops/testrepo-$1"; }
 
 # --- empty-queue gate --------------------------------------------------------
 
@@ -72,6 +71,35 @@ tc_gate_correct_from_cwd_outside_any_repo() {
   assert_journal_contains "gh issue list --label AFK:implement --repo target/remote"
 }
 
+# owner/name is derived for both remote forms the host git may use: scp-style
+# git@host:owner/repo(.git) and https://host/owner/repo(.git). Exercised through
+# the gate, which passes the derived nwo to `gh --repo`.
+tc_gate_derives_nwo_from_scp_url() {
+  wc_set_config REPO_URL "git@github.com:acme/widgets.git"
+  run_loop implement >/dev/null 2>&1
+  assert_journal_contains "gh issue list --label AFK:implement --repo acme/widgets"
+}
+
+tc_gate_derives_nwo_from_https_url() {
+  wc_set_config REPO_URL "https://github.com/acme/widgets.git"
+  run_loop implement >/dev/null 2>&1
+  assert_journal_contains "gh issue list --label AFK:implement --repo acme/widgets"
+}
+
+# An empty/unparseable REPO_URL names no repo queue. Rather than fall back to a
+# cwd-dependent bare `gh issue list` (which could silently query another repo),
+# the gate ends the tick BLOCKED and issues no gh query at all.
+tc_unparseable_repo_url_blocks_without_bare_query() {
+  wc_set_config REPO_URL ""   # no owner/name derivable
+  run_loop implement >/dev/null 2>&1
+  log="$(phase_log implement)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: BLOCKED"
+  assert_contains "$(cat "$log")" "REPO_URL" "the log names the unparseable REPO_URL"
+  assert_one_loop_status "$log"
+  assert_not_contains "$(wc_journal)" "gh issue list" "no gh query without --repo"
+  assert_no_dir "$(tickpath implement)" "a blocked gate must not clone"
+}
+
 # --- missing config: a loud, logged BLOCK, never a silent death (issue #7) ----
 
 # A missing/unreadable config never dies silently at the config source: the tick
@@ -87,7 +115,7 @@ tc_missing_config_blocks_with_log() {
   assert_file_exists "$log"
   assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: BLOCKED"
   assert_contains "$(cat "$log")" "config missing or unreadable"
-  # No fallback to config.example: the my-repo queue is never queried.
+  # No fallback to config.example: the implement queue is never queried.
   assert_eq "$(wc_journal)" "" "missing config must not reach gh/sbx at all"
 }
 
