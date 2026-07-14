@@ -6,27 +6,33 @@
 # through installing the loop into the target repo this payload sits in —
 #
 #   1. Prerequisites, checked BEFORE any state is created: Docker daemon running,
-#      sbx, gh authenticated on the host, git, envsubst, and a non-empty REPO_URL.
-#      Any failure stops the wizard up front, having changed nothing.
-#   2. A root coding-standards file is detected and any redundancy flagged for the
+#      sbx, gh authenticated on the host, git, envsubst. Any failure stops the
+#      wizard up front, having changed nothing.
+#   2. Config: if `.whitecastle/config` is missing it is created from
+#      config.example, then the required values (repo URL, label/branch prefixes,
+#      per-phase agents, verify commands/baseline) are collected and validated.
+#      Any required value left blank stops the wizard before any state is built,
+#      and the config exists before the clock (whose WC_CONFIG points at it) is
+#      installed.
+#   3. A root coding-standards file is detected and any redundancy flagged for the
 #      operator to resolve; an empty CODING_STANDARDS.md placeholder is created
 #      only when none exists (standards content is never generated).
-#   3. Filesystem layout: the fetch-only base clone plus both per-phase tick paths.
-#   4. Two phase-named loop sandboxes bound to the tick paths, distinct from the
+#   4. Filesystem layout: the fetch-only base clone plus both per-phase tick paths.
+#   5. Two phase-named loop sandboxes bound to the tick paths, distinct from the
 #      operator's interactive sandboxes.
-#   5. The irreducible interactive logins: the operator is dropped into each
+#   6. The irreducible interactive logins: the operator is dropped into each
 #      sandbox with a printed checklist (agent login + `gh auth login` device
 #      flow), then each sandbox's agent auth and gh auth are verified FROM OUTSIDE.
-#   6. The three AFK state labels on the target repo, via gh.
-#   7. A clock: a launchd plist (cadence asked, 30-minute default) whose program
+#   7. The three AFK state labels on the target repo, via gh.
+#   8. A clock: a launchd plist (cadence asked, 30-minute default) whose program
 #      arguments point at this installed engine by absolute path — with printed
 #      unload instructions — or, offered as alternatives, Claude Desktop routine
 #      instructions or manual-only.
 #
 # `setup.sh doctor` RE-RUNS every wizard verification without mutating anything —
-# Docker, both sandboxes' agent auth, gh auth in each sandbox and on the host,
-# base-clone freshness, and the clock — then reports the last LOOP_STATUS per
-# phase from the logs.
+# config presence/values, Docker, both sandboxes' agent auth, gh auth in each
+# sandbox and on the host, base-clone freshness, and the clock — then reports the
+# last LOOP_STATUS per phase from the logs.
 #
 # Real-environment changes (sandbox creation, logins, schedules) are operator
 # steps by design; nothing here is ever run by tests or CI. Under the test harness
@@ -43,30 +49,49 @@ set -euo pipefail
 wc_here="$(cd "$(dirname "$0")" && pwd)"
 target_root="$(cd "$wc_here/.." && pwd)"
 engine_path="$wc_here/loop.sh"
+example_path="$wc_here/config.example"
 config_path="$wc_here/config"
 
 # --- config ------------------------------------------------------------------
-# Harness sets WC_CONFIG; standalone falls back to the sibling config.example.
-WC_CONFIG="${WC_CONFIG:-$wc_here/config.example}"
-# shellcheck source=.whitecastle/config.example
-. "$WC_CONFIG"
-
-repo="${REPO_SLUG:-whitecastle}"
-label_prefix="${LABEL_PREFIX:-AFK}"
-branch_prefix="${BRANCH_PREFIX:-afk}"
-repo_url="${REPO_URL:-}"
-implement_agent="${IMPLEMENT_AGENT:-claude}"
-review_agent="${REVIEW_AGENT:-codex}"
-
-loops_dir="$HOME/loops"
-base_clone="$loops_dir/$repo-base"
-log_dir="$HOME/.whitecastle/$repo/logs"
-launch_agents_dir="$HOME/Library/LaunchAgents"
-clock_label="com.whitecastle.$repo"
-plist_path="$launch_agents_dir/$clock_label.plist"
+# $WC_CONFIG names the target repo's config (default: the `config` installed
+# beside this script). It is NOT sourced at load time: on a fresh install the
+# file does not exist yet — the wizard creates it from config.example before any
+# state is built (ensure_config), and the engine/clock read it thereafter. There
+# is deliberately no config.example fallback: an installation runs against its
+# own repo's values, never the packaged the target repo example.
+WC_CONFIG="${WC_CONFIG:-$config_path}"
 
 # launchd StartInterval default: fire a trigger every 30 minutes.
 DEFAULT_CADENCE=1800
+
+# Load $WC_CONFIG (if present) and derive every config-dependent path. Tolerant
+# of an absent/unreadable config so doctor can report it instead of dying under
+# set -e; sets config_present accordingly. Safe to call more than once.
+load_config() {
+  config_present=0
+  if [ -f "$WC_CONFIG" ] && [ -r "$WC_CONFIG" ]; then
+    set +e
+    # shellcheck source=/dev/null
+    . "$WC_CONFIG"
+    lc_rc=$?
+    set -e
+    [ "$lc_rc" -eq 0 ] && config_present=1
+  fi
+
+  repo="${REPO_SLUG:-whitecastle}"
+  label_prefix="${LABEL_PREFIX:-AFK}"
+  branch_prefix="${BRANCH_PREFIX:-afk}"
+  repo_url="${REPO_URL:-}"
+  implement_agent="${IMPLEMENT_AGENT:-claude}"
+  review_agent="${REVIEW_AGENT:-codex}"
+
+  loops_dir="$HOME/loops"
+  base_clone="$loops_dir/$repo-base"
+  log_dir="$HOME/.whitecastle/$repo/logs"
+  launch_agents_dir="$HOME/Library/LaunchAgents"
+  clock_label="com.whitecastle.$repo"
+  plist_path="$launch_agents_dir/$clock_label.plist"
+}
 
 # --- output helpers ----------------------------------------------------------
 say() { printf '%s\n' "$*"; }
@@ -159,13 +184,93 @@ check_prereqs() {
     warn "  FAIL envsubst not found (macOS: brew install gettext)"
     ok=0
   fi
-  if [ -n "$repo_url" ]; then
-    say "  ok   REPO_URL set ($repo_url)"
-  else
-    warn "  FAIL REPO_URL is empty — set it in $config_path"
-    ok=0
-  fi
   [ "$ok" -eq 1 ]
+}
+
+# =============================================================================
+# Config lifecycle: create from example if missing, collect + validate values.
+# Runs after prereqs and before any state is built, so a misconfigured install
+# stops having changed nothing and the plist's WC_CONFIG path always exists by
+# the time the clock is installed.
+# =============================================================================
+
+# Required config values. Any left blank stops the wizard before any mutation
+# (loop.sh tolerates absent keys with defaults, but an installation must be
+# explicit about what repo it targets and how it verifies).
+validate_config() {
+  vc_missing=""
+  [ -n "${REPO_URL:-}" ] || vc_missing="$vc_missing REPO_URL"
+  [ -n "${LABEL_PREFIX:-}" ] || vc_missing="$vc_missing LABEL_PREFIX"
+  [ -n "${BRANCH_PREFIX:-}" ] || vc_missing="$vc_missing BRANCH_PREFIX"
+  [ -n "${IMPLEMENT_AGENT:-}" ] || vc_missing="$vc_missing IMPLEMENT_AGENT"
+  [ -n "${REVIEW_AGENT:-}" ] || vc_missing="$vc_missing REVIEW_AGENT"
+  [ -n "${VERIFY_CMDS:-}" ] || vc_missing="$vc_missing VERIFY_CMDS"
+  [ -n "${VERIFY_BASELINE:-}" ] || vc_missing="$vc_missing VERIFY_BASELINE"
+  if [ -n "$vc_missing" ]; then
+    case " $vc_missing " in
+      *" REPO_URL "*) err "REPO_URL is empty — set it in $WC_CONFIG" ;;
+    esac
+    err "required config value(s) missing:$vc_missing — edit $WC_CONFIG and re-run. No changes made."
+    exit 1
+  fi
+}
+
+# Serialize the collected values to $WC_CONFIG (interactive path only).
+write_config() {
+  cat >"$WC_CONFIG" <<EOF
+# White Castle config — generated by the setup wizard for this target repo.
+# Sourced by loop.sh as shell, so every value is a plain shell assignment.
+REPO_SLUG="$REPO_SLUG"
+REPO_URL="$REPO_URL"
+LABEL_PREFIX="$LABEL_PREFIX"
+BRANCH_PREFIX="$BRANCH_PREFIX"
+IMPLEMENT_AGENT="$IMPLEMENT_AGENT"
+REVIEW_AGENT="$REVIEW_AGENT"
+IMPLEMENT_MODEL="$IMPLEMENT_MODEL"
+REVIEW_MODEL="$REVIEW_MODEL"
+VERIFY_CMDS="$VERIFY_CMDS"
+VERIFY_BASELINE="$VERIFY_BASELINE"
+EOF
+}
+
+# Interactive collection: prompt for each value, seeded with what config supplied.
+# A no-op when non-interactive (WC_ASSUME_YES / no tty), so the values already in
+# $WC_CONFIG are used as-is.
+collect_config() {
+  is_interactive || return 0
+  say "  collecting config values (Enter keeps the shown default):"
+  REPO_SLUG="$(ask "    repo slug" "${REPO_SLUG:-}")"
+  REPO_URL="$(ask "    repo URL" "${REPO_URL:-}")"
+  LABEL_PREFIX="$(ask "    label prefix" "${LABEL_PREFIX:-}")"
+  BRANCH_PREFIX="$(ask "    branch prefix" "${BRANCH_PREFIX:-}")"
+  IMPLEMENT_AGENT="$(ask "    implement agent (claude|codex)" "${IMPLEMENT_AGENT:-}")"
+  REVIEW_AGENT="$(ask "    review agent (claude|codex)" "${REVIEW_AGENT:-}")"
+  VERIFY_CMDS="$(ask "    verify commands" "${VERIFY_CMDS:-}")"
+  VERIFY_BASELINE="$(ask "    verify baseline" "${VERIFY_BASELINE:-}")"
+  IMPLEMENT_MODEL="${IMPLEMENT_MODEL:-}"
+  REVIEW_MODEL="${REVIEW_MODEL:-}"
+  write_config
+  load_config
+}
+
+# Create the config from config.example if it does not exist yet, then load,
+# collect, and validate. Config creation is the one filesystem change allowed
+# before the "no mutation until validated" boundary — the engine needs it to
+# exist, and the plist points at it.
+ensure_config() {
+  if [ ! -f "$WC_CONFIG" ]; then
+    if [ ! -f "$example_path" ]; then
+      err "config.example not found at $example_path — cannot create $WC_CONFIG"
+      exit 1
+    fi
+    cp "$example_path" "$WC_CONFIG"
+    say "  created $WC_CONFIG from config.example"
+  else
+    say "  using existing config: $WC_CONFIG"
+  fi
+  load_config
+  collect_config
+  validate_config
 }
 
 # Detect a root coding-standards file and flag any redundancy. Standards content
@@ -311,7 +416,7 @@ write_plist() {
     <key>EnvironmentVariables</key>
     <dict>
         <key>WC_CONFIG</key>
-        <string>$config_path</string>
+        <string>$WC_CONFIG</string>
     </dict>
     <key>StartInterval</key>
     <integer>$cadence</integer>
@@ -346,11 +451,11 @@ install_clock() {
       say "    1. Claude Desktop -> Routines -> New routine"
       say "    2. Cadence: every 30 minutes (or your choice)"
       say "    3. Action: run  bash $engine_path"
-      say "    (set WC_CONFIG=$config_path in the routine's environment)"
+      say "    (set WC_CONFIG=$WC_CONFIG in the routine's environment)"
       ;;
     manual)
       say "  Manual only — no clock installed. Fire a trigger yourself with:"
-      say "    WC_CONFIG=$config_path bash $engine_path"
+      say "    WC_CONFIG=$WC_CONFIG bash $engine_path"
       ;;
     *)
       warn "  unknown clock type '$clock' — no clock installed; re-run and choose launchd/routine/manual"
@@ -362,7 +467,6 @@ wizard() {
   verify_problems=0
   say "White Castle setup"
   say "  target repo : $target_root"
-  say "  repo slug   : $repo"
   say "  engine      : $engine_path"
   say ""
 
@@ -371,6 +475,14 @@ wizard() {
     err "prerequisites failed — fix the items above and re-run. No changes made."
     exit 1
   fi
+  say ""
+
+  # Config is created + validated before any state is built, so the plist's
+  # WC_CONFIG path exists by the time the clock is installed and a blank required
+  # value stops the wizard before it clones, creates sandboxes, or loads a clock.
+  say "== config =="
+  ensure_config
+  say "  repo slug   : $repo"
   say ""
 
   say "== coding standards =="
@@ -426,6 +538,30 @@ doctor_check() {
   fi
 }
 
+# Read-only: report config presence and required values, tallying problems.
+doctor_config() {
+  if [ "$config_present" -ne 1 ]; then
+    warn "  FAIL config missing or unreadable ($WC_CONFIG) — run setup"
+    problems=$((problems + 1))
+    return 0
+  fi
+  say "  ok   config present ($WC_CONFIG)"
+  dc_missing=""
+  [ -n "${REPO_URL:-}" ] || dc_missing="$dc_missing REPO_URL"
+  [ -n "${LABEL_PREFIX:-}" ] || dc_missing="$dc_missing LABEL_PREFIX"
+  [ -n "${BRANCH_PREFIX:-}" ] || dc_missing="$dc_missing BRANCH_PREFIX"
+  [ -n "${IMPLEMENT_AGENT:-}" ] || dc_missing="$dc_missing IMPLEMENT_AGENT"
+  [ -n "${REVIEW_AGENT:-}" ] || dc_missing="$dc_missing REVIEW_AGENT"
+  [ -n "${VERIFY_CMDS:-}" ] || dc_missing="$dc_missing VERIFY_CMDS"
+  [ -n "${VERIFY_BASELINE:-}" ] || dc_missing="$dc_missing VERIFY_BASELINE"
+  if [ -n "$dc_missing" ]; then
+    warn "  FAIL config missing required value(s):$dc_missing"
+    problems=$((problems + 1))
+  else
+    say "  ok   required config values set"
+  fi
+}
+
 report_loop_status() {
   phase="$1"
   latest=""
@@ -446,9 +582,14 @@ report_loop_status() {
 
 doctor() {
   problems=0
+  load_config
   say "White Castle doctor"
   say "  target repo : $target_root"
   say "  repo slug   : $repo"
+  say ""
+
+  say "== config =="
+  doctor_config
   say ""
 
   say "== environment =="
@@ -510,8 +651,9 @@ Usage:
                 LOOP_STATUS
   $0 help       show this help
 
-Config is read from \$WC_CONFIG (default: $wc_here/config.example).
-Non-interactive: set WC_ASSUME_YES=1 (and optionally WC_CLOCK / WC_CADENCE).
+Config is read from \$WC_CONFIG (default: $config_path); the wizard creates it
+from config.example on first run. Non-interactive: set WC_ASSUME_YES=1 (and
+optionally WC_CLOCK / WC_CADENCE).
 EOF
 }
 

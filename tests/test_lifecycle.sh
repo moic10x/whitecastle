@@ -68,6 +68,62 @@ tc_gate_queries_the_phase_label() {
   assert_journal_contains "gh issue list --label AFK:implement"
 }
 
+# --- gate names the target repo explicitly (issue #7) ------------------------
+
+# The gate passes --repo <owner/name>, derived from REPO_URL, so the query is
+# correct regardless of the process cwd. (Fixture nwo is "target/remote".)
+tc_gate_passes_repo_explicitly() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  run_loop implement >/dev/null 2>&1
+  assert_journal_contains "gh issue list --label AFK:implement --repo target/remote"
+}
+
+# Run the engine from a cwd OUTSIDE any git repo (as the clock does, from / or
+# $HOME): the gate still resolves correctly (IDLE, not a crash) precisely because
+# it names the repo explicitly rather than relying on cwd.
+tc_gate_correct_from_cwd_outside_any_repo() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  nonrepo="$WC_ROOT/nowhere"
+  mkdir -p "$nonrepo"
+  ( cd "$nonrepo" && bash "$WC_LOOP" implement ) >/dev/null 2>&1
+  log="$(phase_log implement)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: IDLE"
+  assert_journal_contains "gh issue list --label AFK:implement --repo target/remote"
+}
+
+# --- missing config: a loud, logged BLOCK, never a silent death (issue #7) ----
+
+# A missing/unreadable config never dies silently at the config source: the tick
+# still writes a per-phase log (under a default HOME log dir, since config cannot
+# supply a slug) ending LOOP_STATUS: BLOCKED.
+tc_missing_config_blocks_with_log() {
+  set +e
+  WC_CONFIG="$WC_ROOT/absent-config" bash "$WC_LOOP" implement >/dev/null 2>&1
+  rc=$?
+  set -e
+  assert_eq "$rc" "0" "a logged BLOCK still exits 0 so the clock keeps ticking"
+  log="$(find "$HOME/.whitecastle/logs" -name '*-implement.log' 2>/dev/null | sort | tail -n 1)"
+  assert_file_exists "$log"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: BLOCKED"
+  assert_contains "$(cat "$log")" "config missing or unreadable"
+  # No fallback to config.example: the my-repo queue is never queried.
+  assert_eq "$(wc_journal)" "" "missing config must not reach gh/sbx at all"
+}
+
+# No-args (both phases) each get their own BLOCKED log on missing config.
+tc_missing_config_blocks_both_phases() {
+  set +e
+  WC_CONFIG="$WC_ROOT/absent-config" bash "$WC_LOOP" >/dev/null 2>&1
+  set -e
+  for p in implement review; do
+    log="$(find "$HOME/.whitecastle/logs" -name "*-$p.log" 2>/dev/null | sort | tail -n 1)"
+    assert_file_exists "$log"
+    assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: BLOCKED"
+  done
+}
+
 # --- gate failure ------------------------------------------------------------
 
 # gh error (auth loss / network) -> BLOCKED, never a silent pass-through, and no
