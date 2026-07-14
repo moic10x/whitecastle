@@ -1,0 +1,161 @@
+# White Castle
+
+Packaged infrastructure for running a RALPH loop — an autonomous
+implement/review cycle — against any GitHub repo. A scheduler fires ticks, each
+tick runs a headless coding agent in a sandbox, and GitHub carries all state
+between ticks. The whole thing installs into a target repo by copying one
+folder and running its setup wizard.
+
+## How it works
+
+Everything an installation receives lives in one directory: `.whitecastle/`
+— the payload. It holds the loop engine (`loop.sh`), the setup wizard and
+doctor (`setup.sh`), two prompt templates, a config, and a coding-standards
+file. Nothing outside it is ever installed.
+
+A clock (launchd by default) fires a trigger on a schedule. Each trigger
+dispatches two phases in parallel — **implement** and **review** — each as its
+own tick: a fresh clone of your repo, a persistent named sandbox, one unit of
+work, then exit. Ticks share no memory. Issues, labels, comments, branches,
+and PRs are the loop's only state, tracked by three labels
+(`AFK:implement`, `AFK:review`, `AFK:blocked` — prefix configurable):
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    state "AFK:implement" as impl
+    state "AFK:review" as rev
+    state "no label, PR open" as wait
+    state "AFK:blocked" as blocked
+    [*] --> impl: operator labels an issue
+    impl --> rev: agent pushes a branch,<br/>opens a PR, relabels
+    rev --> wait: review passes —<br/>label removed
+    rev --> impl: bounce-back with a<br/>comment (twice max)
+    rev --> blocked: third bounce
+    impl --> blocked: needs a human
+    wait --> [*]: operator merges
+```
+
+The implement phase picks one labeled issue, works it on an `afk/<n>-slug`
+branch, runs your verify commands, and opens a PR. The review phase reviews
+one labeled PR against `.whitecastle/CODING_STANDARDS.md`, then pushes small
+fixes itself, clears the PR for your merge, or bounces the issue back with a
+comment explaining what must change.
+An issue that bounces twice goes to `AFK:blocked` instead of ping-ponging.
+Merging is always yours; the loop never merges.
+
+A phase with an empty queue logs `IDLE` and wakes nothing — no clone, no
+sandbox, no agent, no tokens.
+
+The vocabulary used here (trigger, tick, phase, payload, bounce-back, …) is
+defined normatively in [CONTEXT.md](CONTEXT.md). The two load-bearing design
+decisions are recorded in [docs/adr/](docs/adr/).
+
+## Requirements
+
+- macOS for the default launchd clock (the wizard also prints a Claude Desktop
+  routine alternative, or you can fire `loop.sh` manually)
+- Docker, with the daemon running
+- `sbx` — the sandbox CLI the agents run in
+- `gh`, authenticated on the host for your target repo
+- `git` and `envsubst`
+- The agent CLIs you configure per phase: `claude` and/or `codex`
+
+## Quick start
+
+From your target repo's root:
+
+```bash
+git clone https://github.com/moic10x/whitecastle /tmp/whitecastle
+cp -R /tmp/whitecastle/.whitecastle .
+bash .whitecastle/setup.sh
+git add .whitecastle && git commit -m "Install White Castle"
+```
+
+The wizard creates `.whitecastle/config` from the packaged example, prompts
+for your values, and validates them before touching anything. It then checks
+every prerequisite, creates the base clone and per-phase tick paths, creates
+the two loop sandboxes, walks you through the interactive logins inside each
+(agent login plus `gh auth login`), verifies both from outside, creates the
+three labels on your repo, and installs the clock (default: every 30 minutes).
+
+Committing the installed `.whitecastle/` is part of the design: your loop's
+config and prompts stay auditable and visible to teammates.
+
+Then queue work — label any issue and the next trigger picks it up:
+
+```bash
+gh issue edit <n> --add-label AFK:implement
+```
+
+## Operating the loop
+
+Each tick writes one log to `~/.whitecastle/<slug>/logs/<timestamp>-<phase>.log`,
+ending in exactly one greppable status line — the only signal you need to read:
+
+| `LOOP_STATUS:` | Meaning |
+|---|---|
+| `DONE` | The tick completed a unit of work (PR opened, review finished) |
+| `CLEAN` | Review found nothing to change |
+| `IDLE` | Empty queue — nothing ran |
+| `BLOCKED` | A human is needed; the log tail says why |
+
+Above it, a `LOOP_TOKENS:` line records the agent's reported token usage per
+tick (or `UNKNOWN`), so cost and prompt bloat stay visible.
+
+- **Health check**: `bash .whitecastle/setup.sh doctor` re-runs every wizard
+  verification without mutating anything and reports each phase's last status.
+- **Blocked issues**: an `AFK:blocked` issue is the loop handing you a problem;
+  read its comments, resolve, and relabel `AFK:implement` to requeue.
+- **Pause the clock**: `launchctl unload ~/Library/LaunchAgents/com.whitecastle.<slug>.plist`
+  (the wizard prints this path at install time). Load it again to resume.
+- **Crash debris**: a dirty workspace is never deleted — it's quarantined
+  under `~/loops/quarantine/` for audit before the tick re-clones.
+
+## Configuration
+
+`.whitecastle/config` is plain shell, sourced by the engine. The packaged
+[`config.example`](.whitecastle/config.example) documents every knob inline:
+
+| Knob | Purpose |
+|---|---|
+| `REPO_SLUG` | Short name used in paths and log directories |
+| `REPO_URL` | Clone URL of the target repo |
+| `LABEL_PREFIX` | Label brand — drives `AFK:implement` / `AFK:review` / `AFK:blocked` |
+| `BRANCH_PREFIX` | Branch brand — drives `afk/<n>-slug` branches |
+| `IMPLEMENT_AGENT` / `REVIEW_AGENT` | Which agent CLI each phase runs: `claude` or `codex` |
+| `IMPLEMENT_MODEL` / `REVIEW_MODEL` | Optional per-phase model pins (empty = agent default) |
+| `VERIFY_CMDS` | Verification the implement agent must run before committing |
+| `VERIFY_BASELINE` | The expected green output of those commands |
+
+## Repo map
+
+```
+.whitecastle/            the payload — exactly what an installation receives
+  loop.sh                engine: one trigger → two parallel ticks
+  setup.sh               wizard (no args) and doctor (setup.sh doctor)
+  lib.sh                 config loading and derivations shared by both
+  config.example         every knob, documented, with working example values
+  prompts/               implement.md, review.md — rendered fresh each tick
+  CODING_STANDARDS.md    seed standards the review phase enforces
+CONTEXT.md               the domain glossary (normative vocabulary)
+docs/adr/                why labels over marker commits; why tick-time prompts
+docs/agents/             instructions for agents working on this repo
+tests/                   hermetic black-box suite for the payload
+```
+
+## Developing White Castle itself
+
+This repo is the source of truth; target repos receive a copy of
+`.whitecastle/`. Everything outside the payload — docs, tests, agent
+instructions — exists to develop the payload and is never installed.
+
+Run the test suite:
+
+```bash
+bash tests/run.sh
+```
+
+Tests execute the real scripts as black-box subprocesses in a hermetic
+environment — no real sandboxes, GitHub calls, or schedules are ever touched.
+See [tests/README.md](tests/README.md) for how the harness works.
