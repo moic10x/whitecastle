@@ -94,6 +94,19 @@ wc_journal() {
   cat "$WC_JOURNAL"
 }
 
+# --- payload install: a throwaway target repo --------------------------------
+
+# wc_install_payload [target_dir]  — copy the payload into <target>/.whitecastle,
+# exactly as `cp -R whitecastle/.whitecastle <target>/` would at install time, so
+# setup.sh resolves the target repo root and engine path from its own location.
+# Defaults the target to $HOME/target and prints the installed setup.sh path.
+wc_install_payload() {
+  target="${1:-$HOME/target}"
+  mkdir -p "$target"
+  cp -R "$WC_REPO_ROOT/.whitecastle" "$target/.whitecastle"
+  printf '%s' "$target/.whitecastle/setup.sh"
+}
+
 # --- git fixtures: real git, local file:// remotes ---------------------------
 
 # wc_make_fixture_repo <name>  -> prints a file:// URL to a bare remote seeded

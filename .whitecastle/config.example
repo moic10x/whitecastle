@@ -19,7 +19,10 @@ LABEL_PREFIX="AFK"
 BRANCH_PREFIX="afk"
 
 # Which agent CLI each phase runs, re-attached to that phase's named sandbox.
-# One of: claude | codex. (Issue #5 confirms the target repo's choices.)
+# One of: claude | codex. The setup wizard bakes each into its phase's loop
+# sandbox (`sbx create --name <sbx> <agent> <tick-path>`) and verifies that
+# agent's credentials inside the sandbox; the engine invokes it at tick time.
+# (Issue #5 confirms the target repo's choices.)
 IMPLEMENT_AGENT="claude"
 REVIEW_AGENT="codex"
 

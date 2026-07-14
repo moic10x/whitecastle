@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+#
+# Setup wizard + doctor tests (issue #6). Black-box: setup.sh runs as a child
+# process in the hermetic world. The payload is installed into a throwaway target
+# repo so setup.sh resolves the target root and engine path from its own
+# location. Prereqs, sandbox/label/plist command sequences, and doctor's read-only
+# re-verification are all asserted via the stub journal, the files left behind, and
+# stdout — never internals. Interactive prompts collapse to defaults (WC_ASSUME_YES)
+# so nothing blocks and no real environment change ever happens.
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=tests/lib/harness.sh
+. "$DIR/lib/harness.sh"
+# shellcheck source=tests/lib/assert.sh
+. "$DIR/lib/assert.sh"
+# shellcheck source=tests/lib/framework.sh
+. "$DIR/lib/framework.sh"
+
+# Config uses REPO_SLUG=testrepo, so all derived names follow from it.
+base_clone() { echo "$HOME/loops/testrepo-base"; }
+tickpath() { echo "$HOME/loops/testrepo-$1"; }
+sandbox() { echo "testrepo-afk-$1"; }
+plist() { echo "$HOME/Library/LaunchAgents/com.whitecastle.testrepo.plist"; }
+logdir() { echo "$HOME/.whitecastle/testrepo/logs"; }
+
+assert_no_dir() { [ ! -e "$1" ] || wc_fail "expected path absent: $1 ${2:-}"; }
+assert_dir_exists() { [ -d "$1" ] || wc_fail "expected dir: $1 ${2:-}"; }
+
+# Install the payload and point REPO_URL at a real git fixture. Prints setup.sh.
+install_with_fixture() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  wc_install_payload
+}
+
+# --- prereqs: any failure stops before any state is created ------------------
+
+tc_prereq_docker_down_stops_before_mutations() {
+  wc_stub_exit docker 1
+  setup="$(install_with_fixture)"
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "failed prereqs must exit non-zero"
+  assert_contains "$out" "docker daemon not running"
+  assert_no_dir "$(base_clone)" "no base clone before prereqs pass"
+  assert_no_dir "$(tickpath implement)" "no tick path before prereqs pass"
+  assert_not_contains "$(wc_journal)" "sbx create" "no sandbox before prereqs pass"
+  assert_not_contains "$(wc_journal)" "gh label create" "no labels before prereqs pass"
+  [ ! -f "$(plist)" ] || wc_fail "no clock installed before prereqs pass"
+}
+
+tc_prereq_gh_unauth_stops_before_mutations() {
+  wc_stub_exit gh 1
+  setup="$(install_with_fixture)"
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "gh unauth must stop the wizard"
+  assert_contains "$out" "gh not authenticated on host"
+  assert_not_contains "$(wc_journal)" "gh label create" "must not reach label creation"
+  assert_not_contains "$(wc_journal)" "sbx create" "must not reach sandbox creation"
+  assert_no_dir "$(base_clone)" "must not clone before prereqs pass"
+}
+
+tc_prereq_empty_repo_url_stops() {
+  # Default test config leaves REPO_URL empty; install without a fixture.
+  setup="$(wc_install_payload)"
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "empty REPO_URL must stop the wizard"
+  assert_contains "$out" "REPO_URL is empty"
+  assert_not_contains "$(wc_journal)" "sbx create"
+}
+
+# --- happy path: full layout / sandbox / label / clock sequence --------------
+
+tc_wizard_creates_base_and_tick_paths() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  setup="$(wc_install_payload)"
+  WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
+
+  assert_dir_exists "$(base_clone)/.git" "fetch-only base clone created"
+  assert_dir_exists "$(tickpath implement)/.git" "implement tick path created"
+  assert_dir_exists "$(tickpath review)/.git" "review tick path created"
+  # Tick paths re-point origin at the real repo, not the base clone.
+  assert_eq "$(git -C "$(tickpath implement)" remote get-url origin)" "$url" "implement origin"
+  assert_eq "$(git -C "$(tickpath review)" remote get-url origin)" "$url" "review origin"
+}
+
+tc_wizard_creates_two_phase_named_sandboxes_at_tick_paths() {
+  setup="$(install_with_fixture)"
+  WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
+  j="$(wc_journal)"
+  # Distinct, phase-named sandboxes; each bound to its tick path with its agent.
+  assert_contains "$j" "sbx create --name testrepo-afk-implement claude $(tickpath implement)"
+  assert_contains "$j" "sbx create --name testrepo-afk-review codex $(tickpath review)"
+}
+
+tc_wizard_verifies_agent_and_gh_auth_from_outside() {
+  setup="$(install_with_fixture)"
+  WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
+  j="$(wc_journal)"
+  # Agent auth is proven by probing each agent's credential file inside its box.
+  assert_contains "$j" "sbx run --name testrepo-afk-implement"
+  assert_contains "$j" ".claude/.credentials.json" "implement (claude) cred probe"
+  assert_contains "$j" ".codex/auth.json" "review (codex) cred probe"
+  # gh auth is proven inside each sandbox too.
+  assert_contains "$j" "sbx run --name testrepo-afk-implement -- gh auth status"
+  assert_contains "$j" "sbx run --name testrepo-afk-review -- gh auth status"
+}
+
+tc_wizard_creates_three_afk_labels() {
+  setup="$(install_with_fixture)"
+  WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "gh label create AFK:implement"
+  assert_contains "$j" "gh label create AFK:review"
+  assert_contains "$j" "gh label create AFK:blocked"
+}
+
+tc_wizard_installs_launchd_clock_pointing_at_engine() {
+  setup="$(install_with_fixture)"
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  p="$(plist)"
+  assert_file_exists "$p"
+  content="$(cat "$p")"
+  assert_contains "$content" "com.whitecastle.testrepo" "repo-namespaced label"
+  assert_contains "$content" "<integer>1800</integer>" "30-minute default cadence"
+  # Program arguments point at the installed engine by absolute path.
+  assert_contains "$content" "/target/.whitecastle/loop.sh" "engine absolute path"
+  # The clock is loaded via launchctl, and unload instructions are printed.
+  assert_journal_contains "launchctl load $p"
+  assert_contains "$out" "launchctl unload $p" "prints unload instructions"
+}
+
+tc_wizard_clock_cadence_is_configurable() {
+  setup="$(install_with_fixture)"
+  WC_ASSUME_YES=1 WC_CADENCE=600 bash "$setup" >/dev/null 2>&1
+  assert_contains "$(cat "$(plist)")" "<integer>600</integer>" "cadence honoured"
+}
+
+tc_wizard_manual_clock_installs_no_plist() {
+  setup="$(install_with_fixture)"
+  out="$(WC_ASSUME_YES=1 WC_CLOCK=manual bash "$setup" 2>&1)"
+  [ ! -f "$(plist)" ] || wc_fail "manual clock must not write a plist"
+  assert_not_contains "$(wc_journal)" "launchctl load" "manual clock must not load launchd"
+  assert_contains "$out" "Manual only"
+}
+
+tc_wizard_routine_clock_prints_desktop_instructions() {
+  setup="$(install_with_fixture)"
+  out="$(WC_ASSUME_YES=1 WC_CLOCK=routine bash "$setup" 2>&1)"
+  [ ! -f "$(plist)" ] || wc_fail "routine clock must not write a plist"
+  assert_not_contains "$(wc_journal)" "launchctl load"
+  assert_contains "$out" "Claude Desktop routine"
+}
+
+# --- coding standards: create placeholder vs flag redundancy -----------------
+
+tc_wizard_creates_placeholder_when_no_standards_file() {
+  setup="$(install_with_fixture)"
+  target="$(cd "$(dirname "$setup")/.." && pwd)"
+  WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
+  assert_file_exists "$target/CODING_STANDARDS.md"
+  assert_contains "$(cat "$target/CODING_STANDARDS.md")" "Coding standards"
+}
+
+tc_wizard_flags_preexisting_standards_and_leaves_it_unchanged() {
+  setup="$(install_with_fixture)"
+  target="$(cd "$(dirname "$setup")/.." && pwd)"
+  printf 'MY OWN STANDARDS — do not touch\n' >"$target/CODING_STANDARDS.md"
+  before="$(cat "$target/CODING_STANDARDS.md")"
+
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+
+  assert_contains "$out" "redundan" "pre-existing standards flagged"
+  assert_eq "$(cat "$target/CODING_STANDARDS.md")" "$before" "standards content left byte-for-byte"
+}
+
+# --- doctor: read-only re-verification + LOOP_STATUS report -------------------
+
+# Seed just enough real state for a healthy doctor: a base clone (real git) and
+# one log per phase carrying a LOOP_STATUS line.
+seed_doctor_state() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  mkdir -p "$HOME/loops"
+  git clone -q "$url" "$(base_clone)"
+  mkdir -p "$(logdir)"
+  printf 'tick\nLOOP_STATUS: DONE — implemented #5\n' >"$(logdir)/20260101-120000-implement.log"
+  printf 'tick\nLOOP_STATUS: CLEAN — nothing to change\n' >"$(logdir)/20260101-120500-review.log"
+  wc_install_payload
+}
+
+tc_doctor_is_read_only_and_reports_last_status() {
+  setup="$(seed_doctor_state)"
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" doctor 2>&1)"
+  rc=$?
+  set -e
+  assert_eq "$rc" "0" "healthy doctor exits 0"
+
+  # Re-runs the wizard verifications, read-only.
+  j="$(wc_journal)"
+  assert_contains "$j" "docker info" "checks docker"
+  assert_contains "$j" "gh auth status" "checks host gh auth"
+  assert_contains "$j" "sbx run --name testrepo-afk-implement -- gh auth status" "checks gh in sandbox"
+  assert_contains "$j" ".codex/auth.json" "checks review agent auth"
+  assert_contains "$j" "launchctl list com.whitecastle.testrepo" "checks clock loaded"
+
+  # Mutates nothing.
+  assert_not_contains "$j" "sbx create" "doctor must not create sandboxes"
+  assert_not_contains "$j" "gh label create" "doctor must not create labels"
+  assert_not_contains "$j" "launchctl load" "doctor must not load a clock"
+  assert_not_contains "$j" "launchctl unload" "doctor must not unload a clock"
+
+  # Reports the last LOOP_STATUS per phase.
+  assert_contains "$out" "LOOP_STATUS: DONE" "implement status reported"
+  assert_contains "$out" "LOOP_STATUS: CLEAN" "review status reported"
+}
+
+tc_doctor_fails_when_docker_down() {
+  wc_stub_exit docker 1
+  setup="$(seed_doctor_state)"
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" doctor 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "doctor must fail when a check fails"
+  assert_contains "$out" "docker daemon running" "reports the failing check"
+  assert_contains "$out" "problem" "summarises problems"
+}
+
+tc_doctor_reports_no_ticks_when_logs_absent() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  mkdir -p "$HOME/loops"
+  git clone -q "$url" "$(base_clone)"
+  setup="$(wc_install_payload)"
+  out="$(WC_ASSUME_YES=1 bash "$setup" doctor 2>&1 || true)"
+  assert_contains "$out" "no ticks logged yet"
+}
+
+# --- dispatch ----------------------------------------------------------------
+
+tc_unknown_subcommand_is_rejected() {
+  setup="$(wc_install_payload)"
+  set +e
+  WC_ASSUME_YES=1 bash "$setup" bogus >/dev/null 2>&1
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "unknown subcommand must exit non-zero"
+  assert_eq "$(wc_journal)" "" "an unknown subcommand runs nothing"
+}
+
+wc_run_file
