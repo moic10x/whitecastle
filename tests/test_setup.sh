@@ -159,14 +159,13 @@ tc_wizard_routine_clock_prints_desktop_instructions() {
   assert_contains "$out" "Claude Desktop routine"
 }
 
-# --- coding standards: create placeholder vs flag redundancy -----------------
+# --- coding standards: flag redundancy, never create ------------------------
 
-tc_wizard_creates_placeholder_when_no_standards_file() {
+tc_wizard_creates_no_root_standards_placeholder() {
   setup="$(install_with_fixture)"
   target="$(cd "$(dirname "$setup")/.." && pwd)"
   WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
-  assert_file_exists "$target/CODING_STANDARDS.md"
-  assert_contains "$(cat "$target/CODING_STANDARDS.md")" "Coding standards"
+  [ ! -f "$target/CODING_STANDARDS.md" ] || wc_fail "wizard must not create a root CODING_STANDARDS.md placeholder"
 }
 
 tc_wizard_flags_preexisting_standards_and_leaves_it_unchanged() {

@@ -14,9 +14,9 @@
 #      Any required value left blank stops the wizard before any state is built,
 #      and the config exists before the clock (whose WC_CONFIG points at it) is
 #      installed.
-#   3. A root coding-standards file is detected and any redundancy flagged for the
-#      operator to resolve; an empty CODING_STANDARDS.md placeholder is created
-#      only when none exists (standards content is never generated).
+#   3. A pre-existing root CODING_STANDARDS.md is flagged as redundant for the
+#      operator to resolve — the loop reads only the .whitecastle/ copy, and
+#      standards content is never generated.
 #   4. Filesystem layout: the fetch-only base clone plus both per-phase tick paths.
 #   5. Two phase-named loop sandboxes bound to the tick paths, distinct from the
 #      operator's interactive sandboxes.
@@ -75,7 +75,7 @@ DEFAULT_CADENCE=1800
 load_config() {
   wc_load_config
   launch_agents_dir="$HOME/Library/LaunchAgents"
-  clock_label="com.whitecastle.$repo"
+  clock_label="com.whitecastle.$repo_slug"
   plist_path="$launch_agents_dir/$clock_label.plist"
 }
 
@@ -231,34 +231,16 @@ ensure_config() {
   validate_config
 }
 
-# Detect a root coding-standards file and flag any redundancy. Standards content
-# is never generated or improved: an empty placeholder is created ONLY when no
-# standards-like file exists at all.
+# Flag a pre-existing root CODING_STANDARDS.md as redundant. The loop reads
+# ONLY the .whitecastle/ copy; standards content is never generated, and no
+# placeholder is created (that behavior was ratified out as redundant).
 handle_coding_standards() {
   canonical="$target_root/CODING_STANDARDS.md"
-  found=""
-  for name in CODING_STANDARDS.md CODING-STANDARDS.md coding_standards.md STYLE.md STYLEGUIDE.md CONVENTIONS.md; do
-    [ -f "$target_root/$name" ] && found="$found $name"
-  done
-  found="${found# }"
-
   if [ -f "$canonical" ]; then
     warn "  FLAG: redundancy — $canonical exists at the repo root, but the loop reads ONLY the .whitecastle/ copy; a root standards file is not used by the review phase."
     warn "        White Castle will not generate or modify standards content; put the standards you want reviewed in .whitecastle/CODING_STANDARDS.md and resolve any redundancy yourself."
-    if [ "$found" != "CODING_STANDARDS.md" ]; then
-      warn "        other standards-like files present: $found"
-    fi
-  elif [ -n "$found" ]; then
-    warn "  FLAG: coding-standards redundancy — found [$found] at the repo root, but the loop reads ONLY .whitecastle/CODING_STANDARDS.md; root standards files are not used by the review phase."
-    warn "        Copy the standards you want enforced into .whitecastle/CODING_STANDARDS.md; not creating a placeholder."
   else
-    cat >"$canonical" <<'EOF'
-# Coding standards
-
-<!-- Fill in this repo's coding standards. The White Castle review phase reads
-     this file by name; White Castle never generates the content for you. -->
-EOF
-    say "  created empty placeholder $canonical — fill it in before relying on review."
+    say "  review standards live in .whitecastle/CODING_STANDARDS.md (no root standards file to reconcile)."
   fi
 }
 
@@ -431,7 +413,7 @@ wizard() {
   # value stops the wizard before it clones, creates sandboxes, or loads a clock.
   say "== config =="
   ensure_config
-  say "  repo slug   : $repo"
+  say "  repo slug   : $repo_slug"
   say ""
 
   say "== coding standards =="
@@ -535,7 +517,7 @@ doctor() {
   load_config
   say "White Castle doctor"
   say "  target repo : $target_root"
-  say "  repo slug   : $repo"
+  say "  repo slug   : $repo_slug"
   say ""
 
   say "== config =="

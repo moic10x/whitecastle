@@ -67,7 +67,7 @@ if [ "$WC_CONFIG_OK" -eq 1 ]; then
   # Config vars a prompt template may reference. Resolved with defaults (via
   # wc_load_config) and exported so the whitelist-restricted envsubst render
   # (render_prompt) sees them.
-  REPO_SLUG="$repo"
+  REPO_SLUG="$repo_slug"
   LABEL_PREFIX="$label_prefix"
   BRANCH_PREFIX="$branch_prefix"
   REPO_URL="$repo_url"
@@ -177,7 +177,7 @@ run_phase() {
   mkdir -p "$log_dir"
   ts="$(date +%Y%m%d-%H%M%S)"
   log="$log_dir/$ts-$phase.log"
-  echo "White Castle tick starting (repo=$repo phase=$phase)" >>"$log"
+  echo "White Castle tick starting (repo=$repo_slug phase=$phase)" >>"$log"
 
   # --- empty-queue gate -----------------------------------------------------
   # Read the phase's label queue from the host. Oldest-first selection is the
