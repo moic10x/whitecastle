@@ -247,6 +247,97 @@ tc_doctor_reports_no_ticks_when_logs_absent() {
   assert_contains "$out" "no ticks logged yet"
 }
 
+# --- config lifecycle: created from example, validated, before clock (issue #7) -
+
+# Give the installed payload a hermetic config.example (fixture URL + testrepo
+# values) carrying a sentinel, so a fresh-config run proceeds without touching a
+# real remote and we can prove the created config is a copy of config.example.
+install_with_hermetic_example() {
+  url="$(wc_make_fixture_repo target)"
+  setup="$(wc_install_payload)"
+  target="$(cd "$(dirname "$setup")/.." && pwd)"
+  cat >"$target/.whitecastle/config.example" <<EOF
+REPO_SLUG="testrepo"
+REPO_URL="$url"
+LABEL_PREFIX="AFK"
+BRANCH_PREFIX="afk"
+IMPLEMENT_AGENT="claude"
+REVIEW_AGENT="codex"
+IMPLEMENT_MODEL=""
+REVIEW_MODEL=""
+VERIFY_CMDS="run-the-verify-suite"
+VERIFY_BASELINE="308 passed"
+# SENTINEL-FROM-EXAMPLE
+EOF
+  printf '%s' "$setup"
+}
+
+# A fresh install (config absent) creates it from config.example before any state.
+tc_wizard_creates_config_from_example_when_missing() {
+  setup="$(install_with_hermetic_example)"
+  cfg="$HOME/fresh-config"
+  [ ! -f "$cfg" ] || wc_fail "precondition: config must not exist yet"
+  WC_CONFIG="$cfg" WC_ASSUME_YES=1 WC_CLOCK=manual bash "$setup" >/dev/null 2>&1
+  assert_file_exists "$cfg"
+  assert_contains "$(cat "$cfg")" "SENTINEL-FROM-EXAMPLE" "config created from config.example"
+}
+
+# Config is created before the clock: the plist's WC_CONFIG points at a file that
+# already exists by the time the clock is installed.
+tc_wizard_creates_config_before_clock() {
+  setup="$(install_with_hermetic_example)"
+  cfg="$HOME/fresh-config"
+  WC_CONFIG="$cfg" WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
+  assert_file_exists "$cfg"
+  p="$(plist)"
+  assert_file_exists "$p"
+  assert_contains "$(cat "$p")" "$cfg" "plist WC_CONFIG points at the created config"
+}
+
+# A blank REQUIRED value (not just REPO_URL) stops the wizard before any mutation.
+tc_wizard_blank_required_value_stops_before_mutation() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  wc_set_config VERIFY_CMDS ""
+  setup="$(wc_install_payload)"
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "a blank required value must stop the wizard"
+  assert_contains "$out" "VERIFY_CMDS" "names the missing value"
+  assert_not_contains "$(wc_journal)" "sbx create" "no sandbox before config validates"
+  assert_no_dir "$(base_clone)" "no clone before config validates"
+}
+
+# Doctor flags a missing config (read-only) and fails.
+tc_doctor_flags_missing_config() {
+  setup="$(wc_install_payload)"
+  set +e
+  out="$(WC_CONFIG="$HOME/absent" WC_ASSUME_YES=1 bash "$setup" doctor 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "doctor must fail when config is missing"
+  assert_contains "$out" "config missing or unreadable" "reports the config problem"
+  assert_not_contains "$(wc_journal)" "gh label create" "doctor must not mutate"
+}
+
+# Doctor flags a blank required config value (read-only) and fails.
+tc_doctor_flags_blank_required_config_value() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  wc_set_config VERIFY_BASELINE ""
+  mkdir -p "$HOME/loops"
+  git clone -q "$url" "$(base_clone)"
+  setup="$(wc_install_payload)"
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" doctor 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "doctor must fail on a blank required config value"
+  assert_contains "$out" "VERIFY_BASELINE" "names the blank value"
+}
+
 # --- dispatch ----------------------------------------------------------------
 
 tc_unknown_subcommand_is_rejected() {

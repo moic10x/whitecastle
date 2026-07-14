@@ -39,28 +39,25 @@
 set -euo pipefail
 
 # --- config ------------------------------------------------------------------
-# Harness sets WC_CONFIG; standalone falls back to the sibling config.example.
+# The engine reads its target repo's config from $WC_CONFIG (default: the
+# `config` installed beside this script). There is deliberately NO fallback to
+# config.example: an installed engine must run against its OWN repo's values,
+# never the packaged the target repo example. A missing or unreadable config is a
+# loud, logged BLOCK (block_missing_config), never a silent set -e death.
 wc_here="$(cd "$(dirname "$0")" && pwd)"
-WC_CONFIG="${WC_CONFIG:-$wc_here/config.example}"
-# shellcheck source=.whitecastle/config.example
-. "$WC_CONFIG"
+WC_CONFIG="${WC_CONFIG:-$wc_here/config}"
 
-repo="${REPO_SLUG:-whitecastle}"
-label_prefix="${LABEL_PREFIX:-AFK}"
-branch_prefix="${BRANCH_PREFIX:-afk}"
-repo_url="${REPO_URL:-}"
-
-# Config vars a prompt template may reference. Resolved with defaults and
-# exported so the whitelist-restricted envsubst render (render_prompt) can see
-# them. Full authored templates + customer values arrive in issue #5; the engine
-# only requires the KEYS to exist so rendering and dispatch work today.
-REPO_SLUG="$repo"
-LABEL_PREFIX="$label_prefix"
-BRANCH_PREFIX="$branch_prefix"
-REPO_URL="$repo_url"
-VERIFY_CMDS="${VERIFY_CMDS:-}"
-VERIFY_BASELINE="${VERIFY_BASELINE:-}"
-export REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL VERIFY_CMDS VERIFY_BASELINE
+config_ok=1
+if [ -f "$WC_CONFIG" ] && [ -r "$WC_CONFIG" ]; then
+  set +e
+  # shellcheck source=/dev/null
+  . "$WC_CONFIG"
+  src_rc=$?
+  set -e
+  [ "$src_rc" -eq 0 ] || config_ok=0
+else
+  config_ok=0
+fi
 
 # The exact, ordered set of variables envsubst is allowed to expand. Anything
 # else — including literal shell examples like `--body "$BODY"` in prompt prose —
@@ -68,21 +65,52 @@ export REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL VERIFY_CMDS VERIFY_BASELINE
 # shellcheck disable=SC2016
 WC_RENDER_WHITELIST='${REPO_SLUG} ${LABEL_PREFIX} ${BRANCH_PREFIX} ${REPO_URL} ${VERIFY_CMDS} ${VERIFY_BASELINE}'
 
-# Per-phase agent CLI and optional model pin. An empty pin => no model flag.
-implement_agent="${IMPLEMENT_AGENT:-claude}"
-review_agent="${REVIEW_AGENT:-codex}"
-implement_model="${IMPLEMENT_MODEL:-}"
-review_model="${REVIEW_MODEL:-}"
-
-loops_dir="$HOME/loops"
-base_clone="$loops_dir/$repo-base"
-quarantine_dir="$loops_dir/quarantine"
-log_dir="$HOME/.whitecastle/$repo/logs"
-
 # Locks older than this many minutes are treated as crash debris and cleared.
 STALE_LOCK_MINUTES=180
 
+if [ "$config_ok" -eq 1 ]; then
+  repo="${REPO_SLUG:-whitecastle}"
+  label_prefix="${LABEL_PREFIX:-AFK}"
+  branch_prefix="${BRANCH_PREFIX:-afk}"
+  repo_url="${REPO_URL:-}"
+
+  # Config vars a prompt template may reference. Resolved with defaults and
+  # exported so the whitelist-restricted envsubst render (render_prompt) sees them.
+  REPO_SLUG="$repo"
+  LABEL_PREFIX="$label_prefix"
+  BRANCH_PREFIX="$branch_prefix"
+  REPO_URL="$repo_url"
+  VERIFY_CMDS="${VERIFY_CMDS:-}"
+  VERIFY_BASELINE="${VERIFY_BASELINE:-}"
+  export REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL VERIFY_CMDS VERIFY_BASELINE
+
+  # Per-phase agent CLI and optional model pin. An empty pin => no model flag.
+  implement_agent="${IMPLEMENT_AGENT:-claude}"
+  review_agent="${REVIEW_AGENT:-codex}"
+  implement_model="${IMPLEMENT_MODEL:-}"
+  review_model="${REVIEW_MODEL:-}"
+
+  loops_dir="$HOME/loops"
+  base_clone="$loops_dir/$repo-base"
+  quarantine_dir="$loops_dir/quarantine"
+  log_dir="$HOME/.whitecastle/$repo/logs"
+else
+  # No usable config: the only knowable log location is a default under HOME.
+  # Every requested phase still gets a logged BLOCKED tick (see main).
+  log_dir="$HOME/.whitecastle/logs"
+fi
+
 # --- helpers -----------------------------------------------------------------
+
+# owner/name from a clone URL, for `gh --repo` (mirrors setup.sh). Tolerates a
+# trailing .git and any scheme; empty in => empty out, so the gate can fall back
+# to a bare query rather than pass an empty --repo.
+repo_nwo_from_url() {
+  rn_u="${1%.git}"
+  rn_u="${rn_u#*://}"                          # drop scheme://
+  case "$rn_u" in */*) rn_u="${rn_u#*/}" ;; esac  # drop host
+  printf '%s' "$rn_u" | awk -F/ 'NF>=2{print $(NF-1)"/"$NF; next}{print $NF}'
+}
 
 # Is a directory a git work tree with anything uncommitted or untracked? A path
 # that is not even a valid repo (a partial/crashed clone) counts as dirty, so
@@ -218,9 +246,20 @@ run_phase() {
   # --- empty-queue gate -----------------------------------------------------
   # Read the phase's label queue from the host. Oldest-first selection is the
   # agent's concern (issue #4); here we only need presence/absence + errors.
+  # Name the target repo explicitly with --repo so the query is correct
+  # regardless of the process cwd — the clock fires from / or $HOME, never from
+  # inside the repo, and a bare `gh issue list` would resolve against cwd. The
+  # owner/name is derived from REPO_URL; if it cannot be derived, fall back to a
+  # bare query rather than pass an empty --repo.
+  nwo="$(repo_nwo_from_url "$repo_url")"
   set +e
-  queue="$(gh issue list --label "$label_prefix:$phase" --state open \
-    --json number --jq '.[].number' 2>>"$log")"
+  if [ -n "$nwo" ]; then
+    queue="$(gh issue list --label "$label_prefix:$phase" --repo "$nwo" --state open \
+      --json number --jq '.[].number' 2>>"$log")"
+  else
+    queue="$(gh issue list --label "$label_prefix:$phase" --state open \
+      --json number --jq '.[].number' 2>>"$log")"
+  fi
   gh_rc=$?
   set -e
 
@@ -329,9 +368,40 @@ run_phase() {
   return 0
 }
 
+# --- missing config ----------------------------------------------------------
+# With no usable config the engine cannot derive the target repo, so it cannot
+# tick — but it must never die silently under set -e at the config source (the
+# exact failure mode issue #1 exists to eliminate). Instead, each requested phase
+# gets a logged tick under the default HOME log dir ending LOOP_STATUS: BLOCKED,
+# so the operator (and the clock's own logs) can always see why nothing happened.
+block_missing_config() {
+  if [ "$#" -eq 0 ]; then
+    set -- implement review
+  fi
+  for bmc_phase in "$@"; do
+    case "$bmc_phase" in
+      implement | review) : ;;
+      *) continue ;;
+    esac
+    mkdir -p "$log_dir"
+    bmc_log="$log_dir/$(date +%Y%m%d-%H%M%S)-$bmc_phase.log"
+    {
+      echo "White Castle tick starting (phase=$bmc_phase)"
+      echo "config missing or unreadable: $WC_CONFIG"
+      echo "LOOP_STATUS: BLOCKED — config missing or unreadable ($WC_CONFIG); run setup"
+    } >>"$bmc_log"
+    tail -n 1 "$bmc_log"
+  done
+}
+
 # --- dispatch ----------------------------------------------------------------
 # Each phase runs in its own subshell so its lock trap and vars are isolated.
 main() {
+  if [ "$config_ok" -ne 1 ]; then
+    block_missing_config "$@"
+    return 0
+  fi
+
   if [ "$#" -eq 0 ]; then
     ( run_phase implement ) &
     pid_i=$!
