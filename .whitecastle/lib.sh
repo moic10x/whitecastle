@@ -50,15 +50,15 @@ wc_load_config() {
   # REPO_SLUG namespaces every shared resource (base clone, tick paths, locks,
   # sandboxes, logs, the launchd label). A blank slug must NOT collapse to a
   # shared constant that funnels multiple installs into one namespace (the exact
-  # collision issue #11 exists to prevent): default it to the repo basename
-  # derived from REPO_URL, so distinct repos get distinct namespaces. The bare
-  # literal survives only for the no-URL path (the config-missing BLOCKED log),
+  # collision issue #11 exists to prevent): default it via slug_from_url, so
+  # distinct repos get distinct namespaces. The bare literal survives only when
+  # no slug is derivable — REPO_URL empty or underivable; in practice the
+  # config-missing BLOCKED path, since the wizard refuses a blank REPO_URL —
   # where nothing is ever cloned so a shared name cannot collide.
   if [ -n "${REPO_SLUG:-}" ]; then
     repo_slug="$REPO_SLUG"
   else
-    wc_lc_nwo="$(repo_nwo_from_url "$repo_url")"
-    repo_slug="${wc_lc_nwo##*/}"
+    repo_slug="$(slug_from_url "$repo_url")"
     repo_slug="${repo_slug:-whitecastle}"
   fi
 
@@ -117,6 +117,15 @@ repo_nwo_from_url() {
   printf '%s' "$rn_u" | awk -F/ 'NF>=2{print $(NF-1)"/"$NF; next}{print $NF}'
 }
 
+# slug_from_url <url>  — the repo basename of a clone URL (empty when
+# underivable). The single definition of the default-slug derivation, shared by
+# the engine (wc_load_config) and the wizard's interactive seed (collect_config)
+# so the two can never drift. Callers choose their own empty-result fallback.
+slug_from_url() {
+  sfu_nwo="$(repo_nwo_from_url "$1")"
+  printf '%s' "${sfu_nwo##*/}"
+}
+
 # --- base clone --------------------------------------------------------------
 # base_clone_conflict  — the slug-collision guard, shared by the engine tick
 # (ensure_base_clone) and the setup wizard so it is defined in exactly one place.
@@ -124,12 +133,14 @@ repo_nwo_from_url() {
 # origin is a DIFFERENT repo, two installations have collided on one slug. Prints
 # the existing (wrong) origin and returns 0 when that collision is present;
 # returns 1 for no conflict — either no base clone yet, or its origin already
-# matches this installation's $repo_url.
+# matches this installation's $repo_url. A clone with no origin remote at all is
+# still a conflict (it is not OUR base clone), reported as '(none)' so the
+# operator-facing mismatch lines never show a blank origin.
 base_clone_conflict() {
   [ -d "$base_clone/.git" ] || return 1
   bcc_have="$(git -C "$base_clone" remote get-url origin 2>/dev/null || true)"
   [ "$bcc_have" = "$repo_url" ] && return 1
-  printf '%s' "$bcc_have"
+  printf '%s' "${bcc_have:-(none)}"
   return 0
 }
 

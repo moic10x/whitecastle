@@ -210,11 +210,10 @@ collect_config() {
   is_interactive || return 0
   say "  collecting config values (Enter keeps the shown default):"
   REPO_URL="$(ask "    repo URL" "${REPO_URL:-}")"
-  # Seed the slug default from the repo basename of the URL just entered, so
-  # leaving it blank yields a per-repo namespace, never the shared literal
-  # 'whitecastle' (issue #11). Matches wc_load_config's engine-side default.
-  cc_nwo="$(repo_nwo_from_url "$REPO_URL")"
-  REPO_SLUG="$(ask "    repo slug" "${REPO_SLUG:-${cc_nwo##*/}}")"
+  # Seed the slug default from the URL just entered (slug_from_url — the same
+  # single derivation the engine uses in wc_load_config), so leaving it blank
+  # yields a per-repo namespace, never the shared literal 'whitecastle' (issue #11).
+  REPO_SLUG="$(ask "    repo slug" "${REPO_SLUG:-$(slug_from_url "$REPO_URL")}")"
   LABEL_PREFIX="$(ask "    label prefix" "${LABEL_PREFIX:-}")"
   BRANCH_PREFIX="$(ask "    branch prefix" "${BRANCH_PREFIX:-}")"
   IMPLEMENT_AGENT="$(ask "    implement agent (claude|codex)" "${IMPLEMENT_AGENT:-}")"
@@ -446,6 +445,9 @@ wizard() {
   # Slug-collision guard (issue #11): if ~/loops/<slug>-base already exists but
   # points at a different repo, another installation owns this slug. Refuse to
   # build any state, naming BOTH URLs, rather than fetch/serve the wrong repo.
+  # ensure_base_clone below re-runs this same guard internally; the wizard checks
+  # first, deliberately, so the mismatch lands on stderr (ensure_base_clone's
+  # copy would vanish into /dev/null) and we exit before any state is built.
   if wiz_conflict="$(base_clone_conflict)"; then
     err "base clone $base_clone already exists for a DIFFERENT repo:"
     err "  this install targets : $repo_url"

@@ -375,6 +375,24 @@ tc_base_clone_origin_mismatch_blocks_tick() {
   assert_no_dir "$(tickpath implement)" "a blocked base clone must not clone the tick path"
 }
 
+# A base clone with NO origin remote at all is still a collision (it is not our
+# base clone), and the logged mismatch reports '(none)' rather than a blank origin.
+tc_base_clone_originless_blocks_with_none() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh          # non-empty queue -> reach ensure_base_clone
+
+  mkdir -p "$HOME/loops/testrepo-base"
+  git -C "$HOME/loops/testrepo-base" init -q   # .git present, no origin remote
+
+  run_loop implement >/dev/null 2>&1
+
+  log="$(phase_log implement)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: BLOCKED"
+  assert_contains "$(cat "$log")" "found (existing clone):  (none)"
+  assert_no_dir "$(tickpath implement)" "a blocked base clone must not clone the tick path"
+}
+
 # The reverse: a base clone whose origin DOES match this install's REPO_URL is not
 # a collision — the tick proceeds normally to a fresh clone.
 tc_base_clone_matching_origin_proceeds() {
