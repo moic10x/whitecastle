@@ -326,14 +326,18 @@ login_and_verify() {
   fi
 
   # Verify from outside: agent credentials present, and gh authenticated, both
-  # inside the sandbox container.
-  if sbx run --name "$sbx_name" -- sh -c "test -f $cred" >/dev/null 2>&1; then
+  # inside the sandbox container. Probes MUST use `sbx exec`, not `sbx run`:
+  # `sbx run --name X -- <cmd>` hands <cmd> to the sandbox's baked agent CLI as
+  # argv (so the check ran the agent, not the probe, and could never pass).
+  # `sbx exec` is the non-interactive primitive — it names the command to run
+  # explicitly and captures its exit code.
+  if sbx exec "$sbx_name" sh -c "test -f $cred" >/dev/null 2>&1; then
     say "    ok   $agent credentials present in sandbox"
   else
     warn "    FAIL $agent not logged in inside $sbx_name"
     verify_problems=$((verify_problems + 1))
   fi
-  if sbx run --name "$sbx_name" -- gh auth status >/dev/null 2>&1; then
+  if sbx exec "$sbx_name" gh auth status >/dev/null 2>&1; then
     say "    ok   gh authenticated in sandbox"
   else
     warn "    FAIL gh not authenticated inside $sbx_name"
@@ -573,10 +577,13 @@ doctor() {
     sbx_name="$(sandbox_for "$phase")"
     agent="$(agent_for "$phase")"
     cred="$(wc_agent "$agent" credfile)"
+    # Probe with `sbx exec`, not `sbx run --name … --`: the latter hands its
+    # command to the sandbox's baked agent CLI as argv, so these checks would
+    # FAIL on a healthy install (see login_and_verify).
     doctor_check "$phase sandbox: $agent auth in $sbx_name" \
-      sbx run --name "$sbx_name" -- sh -c "test -f $cred"
+      sbx exec "$sbx_name" sh -c "test -f $cred"
     doctor_check "$phase sandbox: gh auth in $sbx_name" \
-      sbx run --name "$sbx_name" -- gh auth status
+      sbx exec "$sbx_name" gh auth status
   done
   say ""
 

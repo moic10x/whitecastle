@@ -76,6 +76,30 @@ shape end-to-end. The proven-good dispatch was exercised live on
 moic10x/pong-game@dc363b1: codex ran 3 implement ticks and claude 3 review ticks
 to completion, full multi-minute transcripts captured.
 
+### `sbx exec` — wizard/doctor sandbox probes (issue #17)
+
+The setup wizard's `login_and_verify` and the doctor probe each sandbox from
+outside to confirm the agent credential file and `gh` auth are present. These
+probes MUST use `sbx exec`, **not** `sbx run`:
+
+```
+sbx exec "$sbx_name" sh -c "test -f $cred"
+sbx exec "$sbx_name" gh auth status
+```
+
+- `sbx exec <sandbox> <cmd> [args...]` names the command to run explicitly and
+  runs it non-interactively inside the sandbox, propagating its exit code.
+- **Why not `sbx run --name X -- <cmd>`**: on `sbx` v0.35.0 everything after the
+  `--` in `sbx run` is argv for the sandbox's **baked agent CLI**, not a command
+  to execute. So `sbx run --name X -- gh auth status` runs `codex gh auth status`
+  (the agent chokes on the unknown args and exits non-zero), never `gh`. The
+  probes therefore FAILED unconditionally — even on a healthy install — reporting
+  a logged-in sandbox as not authenticated. Found in the pong-game E2E QA run
+  (2026-07-15); the `sbx exec` form was confirmed against the same sandbox
+  seconds apart (creds ok, gh ok). Unlike `sbx run`, `sbx exec` takes the
+  sandbox as a **positional** and needs the command named explicitly (it does
+  not fall back to the baked agent).
+
 ### `sbx stop` — engine pre-clone cleanup
 
 Verified usage (`sbx stop --help`):
