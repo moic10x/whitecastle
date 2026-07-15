@@ -125,13 +125,18 @@ tc_wizard_verifies_agent_and_gh_auth_from_outside() {
   setup="$(install_with_fixture)"
   WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
   j="$(wc_journal)"
+  # Probes run VIA `sbx exec`, never `sbx run --name … --` (issue #17): the
+  # `-- <cmd>` form hands <cmd> to the sandbox's baked agent as argv, so the
+  # check runs the agent instead of the probe and can never pass. `sbx exec`
+  # names the command to execute explicitly.
+  assert_not_contains "$j" "sbx run" "probes must not use sbx run (runs the baked agent)"
   # Agent auth is proven by probing each agent's credential file inside its box.
-  assert_contains "$j" "sbx run --name testrepo-afk-implement"
+  assert_contains "$j" "sbx exec testrepo-afk-implement sh -c" "implement cred probe via sbx exec"
   assert_contains "$j" ".claude/.credentials.json" "implement (claude) cred probe"
   assert_contains "$j" ".codex/auth.json" "review (codex) cred probe"
-  # gh auth is proven inside each sandbox too.
-  assert_contains "$j" "sbx run --name testrepo-afk-implement -- gh auth status"
-  assert_contains "$j" "sbx run --name testrepo-afk-review -- gh auth status"
+  # gh auth is proven inside each sandbox too, also via sbx exec.
+  assert_contains "$j" "sbx exec testrepo-afk-implement gh auth status"
+  assert_contains "$j" "sbx exec testrepo-afk-review gh auth status"
 }
 
 tc_wizard_creates_three_afk_labels() {
@@ -229,7 +234,9 @@ tc_doctor_is_read_only_and_reports_last_status() {
   assert_contains "$j" "sbx daemon status" "checks the sbx daemon"
   assert_not_contains "$j" "docker info" "never probes a host Docker daemon"
   assert_contains "$j" "gh auth status" "checks host gh auth"
-  assert_contains "$j" "sbx run --name testrepo-afk-implement -- gh auth status" "checks gh in sandbox"
+  # Sandbox probes go through `sbx exec`, never `sbx run --name … --` (issue #17).
+  assert_not_contains "$j" "sbx run" "doctor probes must not use sbx run (runs the baked agent)"
+  assert_contains "$j" "sbx exec testrepo-afk-implement gh auth status" "checks gh in sandbox via sbx exec"
   assert_contains "$j" ".codex/auth.json" "checks review agent auth"
   assert_contains "$j" "launchctl list com.whitecastle.testrepo" "checks clock loaded"
 
