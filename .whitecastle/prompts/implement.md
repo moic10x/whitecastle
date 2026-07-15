@@ -36,9 +36,14 @@ relevant source and tests before writing code.
 
 If the issue depends on another open issue, or you cannot make real progress
 (missing context, an external dependency, or tests you cannot get to green),
-leave a comment on the issue saying exactly what is missing and end with
-`LOOP_STATUS: BLOCKED — <what a human must fix>`. Never guess past missing
-context, and never open a PR you are not confident in.
+hand it off to a human instead of leaving it to re-block every tick. Like the
+review phase's terminal hand-off, relabel the issue from
+`${LABEL_PREFIX}:implement` to `${LABEL_PREFIX}:blocked` and comment exactly what
+a human must fix, then end with `LOOP_STATUS: BLOCKED — <what a human must fix>`.
+Relabeling empties the queue so the next tick does not re-pick and re-block it —
+`gh issue edit <n> --remove-label "${LABEL_PREFIX}:implement" --add-label "${LABEL_PREFIX}:blocked"`
+then `gh issue comment <n> --body "$REASON"`. Never guess past missing context,
+and never open a PR you are not confident in.
 
 ## Do the work
 
@@ -52,8 +57,9 @@ context, and never open a PR you are not confident in.
 3. **Verify.** Before committing, run the project's verification exactly:
    `${VERIFY_CMDS}`
    A green run matches the baseline `${VERIFY_BASELINE}`. If the suite is not
-   green and you cannot restore it, do not open a PR — comment on the issue and
-   end with `LOOP_STATUS: BLOCKED — <reason>`.
+   green and you cannot restore it, do not open a PR — hand the issue off exactly
+   as above (relabel `${LABEL_PREFIX}:implement` → `${LABEL_PREFIX}:blocked` and
+   comment the reason) and end with `LOOP_STATUS: BLOCKED — <reason>`.
 4. **Commit.** Make one commit. Start its message with `${LABEL_PREFIX}: `, then
    state what was done, which issue it closes, the key decisions, and the files
    changed.

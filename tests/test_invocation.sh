@@ -99,6 +99,32 @@ tc_render_bounce_marker_tracks_custom_prefix() {
   assert_not_contains "$j" "AFK-BOUNCE:" "default marker gone when prefix overridden"
 }
 
+# Regression (issue #20): the implement prompt's BLOCKED path, once it has selected
+# an issue, must hand that issue off to a human by relabeling it to
+# `${LABEL_PREFIX}:blocked` — mirroring the review phase's two-strike terminal
+# hand-off. Without it a dependency-blocked issue keeps its `:implement` label,
+# gets re-picked as the oldest in queue every trigger, and re-blocks forever. The
+# rendered implement prompt (journaled as the agent argv) must name the blocked
+# label; the pre-fix prompt never referenced it.
+tc_render_implement_blocked_hands_off_to_blocked_label() {
+  prime_dispatch implement "LOOP_STATUS: BLOCKED — dependency"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "AFK:blocked" "implement prompt relabels a blocked issue to \${LABEL_PREFIX}:blocked"
+}
+
+# Proof the blocked hand-off label derives from config, not a hardcode: a custom
+# label prefix produces a correspondingly custom blocked label in the rendered
+# implement prompt.
+tc_render_implement_blocked_label_tracks_custom_prefix() {
+  prime_dispatch implement "LOOP_STATUS: BLOCKED — dependency"
+  wc_set_config LABEL_PREFIX "ZZ"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_not_contains "$j" "AFK:blocked" "default blocked label gone when prefix overridden"
+  assert_contains "$j" "ZZ:blocked" "blocked hand-off label tracks custom \${LABEL_PREFIX}"
+}
+
 # A missing template blocks the tick instead of dispatching a blank prompt.
 # Exercised by running a copy of loop.sh whose sibling prompts/ dir is absent
 # (rendering resolves the template relative to loop.sh's own directory).
