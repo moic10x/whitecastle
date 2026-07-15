@@ -62,8 +62,10 @@ creation.
 _Avoid_: Workspace (too generic), workdir
 
 **Loop sandbox**:
-The named, persistent sbx Docker sandbox the loop runs agents in (auth lives in its
-container filesystem). Distinct from the user's interactive sandboxes.
+The named, persistent Docker Sandbox (an `sbx` sandbox — on macOS a per-sandbox
+microVM on Apple's Virtualization.framework, not a host-Docker container, and sbx
+needs no Docker Desktop) the loop runs agents in; auth lives in its filesystem.
+Distinct from the user's interactive sandboxes.
 
 **Quarantine**:
 Where a dirty tick path is moved (`~/loops/quarantine/<slug>-<timestamp>-<phase>/`)

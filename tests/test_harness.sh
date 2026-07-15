@@ -28,7 +28,7 @@ tc_stub_bin_on_path_git_is_real() {
 
 # Every required external tool has a stub.
 tc_all_required_stubs_present() {
-  for t in sbx gh docker launchctl claude codex; do
+  for t in sbx gh launchctl claude codex; do
     assert_eq "$(command -v "$t")" "$WC_STUBS_SRC/$t" "missing stub: $t"
   done
 }

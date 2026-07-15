@@ -5,7 +5,7 @@
 # The design ratifies exactly one testing seam: run payload scripts as black-box
 # subprocesses in an environment where every external system is either real-and-
 # harmless (git, against local file:// fixtures) or a journaling stub (sbx, gh,
-# docker, launchctl, agent CLIs). Tests assert only externally observable
+# launchctl, agent CLIs). Tests assert only externally observable
 # behaviour — issued commands, files left behind, the log tail — never internals.
 #
 # Per test, wc_setup_env builds a throwaway world:

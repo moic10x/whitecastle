@@ -26,7 +26,7 @@ Exits non-zero if either gate fails.
 
 - `$HOME` → temp dir (tick paths, quarantine, logs land here)
 - `$TMPDIR` → temp dir (locks land here)
-- `PATH` → `tests/stubs/` prepended, so `sbx`/`gh`/`docker`/`launchctl`/`claude`/
+- `PATH` → `tests/stubs/` prepended, so `sbx`/`gh`/`launchctl`/`claude`/
   `codex` resolve to **journaling stubs** — **git is deliberately not stubbed**
 - `$WC_CONFIG` → a test config; `$WC_JOURNAL` / `$WC_STUB_CTL` → the stub journal
   and per-case scripted responses
