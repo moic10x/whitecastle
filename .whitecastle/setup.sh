@@ -383,6 +383,13 @@ write_plist() {
     <dict>
         <key>WC_CONFIG</key>
         <string>$WC_CONFIG</string>
+        <!-- launchd jobs get a bare system PATH (/usr/bin:/bin:/usr/sbin:/sbin),
+             so Homebrew installs (gh/sbx/envsubst under /opt/homebrew/bin) resolve
+             to nothing and every scheduled tick BLOCKs with exit 127. Bake the
+             operator's PATH at install time so the clock sees the same tools the
+             wizard's prereq checks did. -->
+        <key>PATH</key>
+        <string>$PATH</string>
     </dict>
     <key>StartInterval</key>
     <integer>$cadence</integer>

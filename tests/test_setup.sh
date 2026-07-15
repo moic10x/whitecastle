@@ -163,6 +163,19 @@ tc_wizard_installs_launchd_clock_pointing_at_engine() {
   assert_contains "$out" "launchctl unload $p" "prints unload instructions"
 }
 
+# launchd fires user agents with a bare system PATH, so the plist must bake the
+# operator's PATH — the same one the wizard's prereq checks saw — or every
+# scheduled tick BLOCKs with gh/sbx/envsubst exit 127 (issue #18).
+tc_wizard_launchd_clock_bakes_operator_path() {
+  setup="$(install_with_fixture)"
+  # Append a sentinel dir so the stubs still shadow gh/sbx/launchctl during the
+  # wizard run, while proving the wizard copies the live PATH into the plist.
+  WC_ASSUME_YES=1 PATH="$PATH:/opt/wc-sentinel/bin" bash "$setup" >/dev/null 2>&1
+  content="$(cat "$(plist)")"
+  assert_contains "$content" "<key>PATH</key>" "plist declares a PATH env var"
+  assert_contains "$content" "/opt/wc-sentinel/bin" "plist bakes the operator's PATH"
+}
+
 tc_wizard_clock_cadence_is_configurable() {
   setup="$(install_with_fixture)"
   WC_ASSUME_YES=1 WC_CADENCE=600 bash "$setup" >/dev/null 2>&1

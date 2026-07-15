@@ -159,6 +159,26 @@ tc_gate_failure_is_blocked() {
   assert_no_dir "$(tickpath implement)" "a failed gate must not clone"
 }
 
+# gh exit 127 is command-not-found (the launchd bare-PATH symptom), not auth
+# loss: the BLOCKED detail must point at the environment/PATH, not "gh auth"
+# (issue #18).
+tc_gate_failure_127_points_at_path_not_auth() {
+  wc_stub_exit gh 127
+  run_loop implement >/dev/null 2>&1
+  log="$(phase_log implement)"
+  status_line="$(tail -n 1 "$log")"
+  assert_contains "$status_line" "LOOP_STATUS: BLOCKED"
+  assert_one_loop_status "$log"
+  # exit 127 is command-not-found, not auth loss: the hint must name the clock's
+  # PATH, never "check gh auth". Kept as the tc's final command so its verdict
+  # gates the test (the harness only fails a tc on its last command's status).
+  case "$status_line" in
+    *"check gh auth"*) wc_fail "exit 127 must not blame gh auth: [$status_line]" ;;
+    *PATH*) : ;;
+    *) wc_fail "exit 127 hint must name the clock's PATH: [$status_line]" ;;
+  esac
+}
+
 # --- per-phase lock ----------------------------------------------------------
 
 # A held lock (another tick running) makes this trigger skip cleanly: no log,
