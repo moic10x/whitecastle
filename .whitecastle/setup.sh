@@ -296,10 +296,30 @@ create_sandbox() {
   agent="$(agent_for "$phase")"
   tick="$(tick_path_for "$phase")"
   say "  sandbox $sbx_name ($agent, bound to $tick)"
-  if sbx create --name "$sbx_name" "$agent" "$tick" >/dev/null 2>&1; then
+
+  # Disambiguate "already exists" from a real create failure (issue #22). A
+  # pre-existing sandbox of this name is a clean reuse, so ask `sbx ls` FIRST —
+  # that is the only benign non-create path. (Case-glob substring match, not a
+  # `grep` pipe, so pipefail can't be tripped by `sbx ls` closing early.)
+  sbx_list="$(sbx ls 2>/dev/null || true)"
+  case "$sbx_list" in
+    *"$sbx_name"*)
+      say "    exists (reusing)"
+      return 0
+      ;;
+  esac
+
+  # Not present: create it. Any failure now is FATAL — the login step is
+  # meaningless without a sandbox, and masking it as "may already exist" lets a
+  # sandbox-less install sail through logins, labels, and the clock. Surface
+  # sbx's own stderr and stop the wizard before the login step.
+  if create_out="$(sbx create --name "$sbx_name" "$agent" "$tick" 2>&1)"; then
     say "    created"
   else
-    warn "    sbx create returned non-zero (sandbox may already exist); continuing"
+    err "sbx create failed for $sbx_name — the sandbox was not created:"
+    [ -n "$create_out" ] && warn "$create_out"
+    err "the wizard cannot continue without this sandbox; fix the error above and re-run. No logins, labels, or clock were installed."
+    exit 1
   fi
 }
 

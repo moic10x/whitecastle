@@ -72,6 +72,21 @@ Verified usage (`sbx create --help`): `sbx create [flags] AGENT PATH [PATH...]`,
 with `--name` a real flag. The wizard's `sbx create --name "$sbx_name" "$agent"
 "$tick"` (flags before the `AGENT PATH` positionals) matches.
 
+The wizard's `create_sandbox` calls `sbx ls` (below) FIRST: an existing sandbox
+of this name is a clean reuse, so the create is skipped. Only when the name is
+absent is `sbx create` run — and any non-zero from it is then a **real** failure
+(e.g. a registry-auth error pulling the template), surfaced with sbx's own stderr
+and fatal to the wizard, never masked as "sandbox may already exist" (issue #22).
+
+### `sbx ls` — wizard existence probe (setup.sh)
+
+Lists existing sandboxes; the wizard uses it only to decide whether a named loop
+sandbox already exists before creating one. `create_sandbox` reads its output and
+does a tolerant substring match for the sandbox name (a case-glob, not a `grep`
+pipe, so `pipefail` is never tripped by `sbx ls` closing the pipe early), so the
+exact column layout of `sbx ls` output is not relied upon. A non-zero `sbx ls`
+(or absent name) simply falls through to the create attempt.
+
 ### `sbx daemon status` — wizard/doctor readiness gate (issue #14)
 
 The setup wizard's `check_prereqs` and the doctor gate on **sbx's own daemon**,
