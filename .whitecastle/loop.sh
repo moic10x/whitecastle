@@ -205,7 +205,14 @@ run_phase() {
 
   if [ "$gh_rc" -ne 0 ]; then
     echo "queue query failed: gh exited $gh_rc" >>"$log"
-    log_status BLOCKED "queue query failed (gh exit $gh_rc) — check gh auth"
+    # Exit 127 is command-not-found, not an auth failure: gh is missing from PATH
+    # — the classic launchd symptom where the clock runs with a bare system PATH
+    # that omits Homebrew. Point at the environment, not gh auth.
+    if [ "$gh_rc" -eq 127 ]; then
+      log_status BLOCKED "queue query failed (gh exit 127) — gh not found; check the clock's PATH"
+    else
+      log_status BLOCKED "queue query failed (gh exit $gh_rc) — check gh auth"
+    fi
     return 0
   fi
 
