@@ -299,15 +299,28 @@ create_sandbox() {
 
   # Disambiguate "already exists" from a real create failure (issue #22). A
   # pre-existing sandbox of this name is a clean reuse, so ask `sbx ls` FIRST —
-  # that is the only benign non-create path. (Case-glob substring match, not a
-  # `grep` pipe, so pipefail can't be tripped by `sbx ls` closing early.)
+  # that is the only benign non-create path. Match the name as a whole
+  # whitespace-delimited field, not a substring: a prefix collision (e.g. a
+  # stray `${sbx_name}-old`) must NOT read as reuse and silently skip the create.
+  # Field-splitting also stays agnostic to `sbx ls`'s column layout, and the
+  # `|| true` means pipefail can't be tripped by `sbx ls` closing early.
   sbx_list="$(sbx ls 2>/dev/null || true)"
-  case "$sbx_list" in
-    *"$sbx_name"*)
-      say "    exists (reusing)"
-      return 0
-      ;;
-  esac
+  sbx_exists=0
+  while read -ra sbx_fields; do
+    # `${...[@]:-}` guards the empty-array case: under `set -u`, bash 3.2 (the
+    # macOS system bash) errors on `"${arr[@]}"` when arr is empty, which is the
+    # common fresh-install path where `sbx ls` lists nothing.
+    for sbx_field in "${sbx_fields[@]:-}"; do
+      if [ "$sbx_field" = "$sbx_name" ]; then
+        sbx_exists=1
+        break 2
+      fi
+    done
+  done <<<"$sbx_list"
+  if [ "$sbx_exists" -eq 1 ]; then
+    say "    exists (reusing)"
+    return 0
+  fi
 
   # Not present: create it. Any failure now is FATAL — the login step is
   # meaningless without a sandbox, and masking it as "may already exist" lets a

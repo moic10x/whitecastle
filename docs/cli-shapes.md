@@ -82,10 +82,13 @@ and fatal to the wizard, never masked as "sandbox may already exist" (issue #22)
 
 Lists existing sandboxes; the wizard uses it only to decide whether a named loop
 sandbox already exists before creating one. `create_sandbox` reads its output and
-does a tolerant substring match for the sandbox name (a case-glob, not a `grep`
-pipe, so `pipefail` is never tripped by `sbx ls` closing the pipe early), so the
-exact column layout of `sbx ls` output is not relied upon. A non-zero `sbx ls`
-(or absent name) simply falls through to the create attempt.
+matches the sandbox name as a whole whitespace-delimited field (splitting each
+line with `read -ra`, not a `grep` pipe, so `pipefail` is never tripped by
+`sbx ls` closing the pipe early). Field-splitting keeps the probe agnostic to the
+exact column layout of `sbx ls` output while refusing a prefix collision — a
+name like `${sbx_name}-old` shares a prefix but is never the same field, so it
+does not read as reuse. A non-zero `sbx ls` (or absent name) simply falls through
+to the create attempt.
 
 ### `sbx daemon status` — wizard/doctor readiness gate (issue #14)
 

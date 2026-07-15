@@ -166,10 +166,15 @@ tc_wizard_existing_sandbox_is_reused_not_recreated() {
 
   j="$(wc_journal)"
   assert_contains "$j" "sbx ls" "checks for an existing sandbox"
-  assert_not_contains "$j" "sbx create" "an existing sandbox is reused, never re-created"
   assert_contains "$out" "exists (reusing)" "reports the reuse as a positive ok path"
   # Reuse is not a failure — the wizard proceeds all the way to the clock.
   assert_file_exists "$(plist)" "existing sandboxes let the wizard reach the clock"
+  # LAST assertion must discriminate: the framework runs each tc_* as the tail of
+  # an `if out="$(... )"`, which disables set -e inside, so only the final command
+  # decides pass/fail. `assert_file_exists "$(plist)"` above is true on main too
+  # (main proceeds to the clock), so it cannot guard the reuse path. This does:
+  # main always calls `sbx create`, so this line fails there and passes here.
+  assert_not_contains "$j" "sbx create" "an existing sandbox is reused, never re-created"
 }
 
 tc_wizard_verifies_agent_and_gh_auth_from_outside() {
