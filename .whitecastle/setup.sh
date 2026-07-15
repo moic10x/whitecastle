@@ -296,10 +296,43 @@ create_sandbox() {
   agent="$(agent_for "$phase")"
   tick="$(tick_path_for "$phase")"
   say "  sandbox $sbx_name ($agent, bound to $tick)"
-  if sbx create --name "$sbx_name" "$agent" "$tick" >/dev/null 2>&1; then
+
+  # Disambiguate "already exists" from a real create failure (issue #22). A
+  # pre-existing sandbox of this name is a clean reuse, so ask `sbx ls` FIRST —
+  # that is the only benign non-create path. Match the name as a whole
+  # whitespace-delimited field, not a substring: a prefix collision (e.g. a
+  # stray `${sbx_name}-old`) must NOT read as reuse and silently skip the create.
+  # Field-splitting also stays agnostic to `sbx ls`'s column layout, and the
+  # `|| true` means pipefail can't be tripped by `sbx ls` closing early.
+  sbx_list="$(sbx ls 2>/dev/null || true)"
+  sbx_exists=0
+  while read -ra sbx_fields; do
+    # `${...[@]:-}` guards the empty-array case: under `set -u`, bash 3.2 (the
+    # macOS system bash) errors on `"${arr[@]}"` when arr is empty, which is the
+    # common fresh-install path where `sbx ls` lists nothing.
+    for sbx_field in "${sbx_fields[@]:-}"; do
+      if [ "$sbx_field" = "$sbx_name" ]; then
+        sbx_exists=1
+        break 2
+      fi
+    done
+  done <<<"$sbx_list"
+  if [ "$sbx_exists" -eq 1 ]; then
+    say "    exists (reusing)"
+    return 0
+  fi
+
+  # Not present: create it. Any failure now is FATAL — the login step is
+  # meaningless without a sandbox, and masking it as "may already exist" lets a
+  # sandbox-less install sail through logins, labels, and the clock. Surface
+  # sbx's own stderr and stop the wizard before the login step.
+  if create_out="$(sbx create --name "$sbx_name" "$agent" "$tick" 2>&1)"; then
     say "    created"
   else
-    warn "    sbx create returned non-zero (sandbox may already exist); continuing"
+    err "sbx create failed for $sbx_name — the sandbox was not created:"
+    [ -n "$create_out" ] && warn "$create_out"
+    err "the wizard cannot continue without this sandbox; fix the error above and re-run. No logins, labels, or clock were installed."
+    exit 1
   fi
 }
 

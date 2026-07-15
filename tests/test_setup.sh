@@ -121,6 +121,62 @@ tc_wizard_creates_two_phase_named_sandboxes_at_tick_paths() {
   assert_contains "$j" "sbx create --name testrepo-afk-review codex $(tickpath review)"
 }
 
+# A hard `sbx create` failure (e.g. a registry-auth error pulling the template)
+# must NOT be masked as "sandbox may already exist" (issue #22). `sbx ls` shows
+# the name absent, so the failure is real: surface sbx's stderr and STOP the
+# wizard before the login step — a login against a non-existent sandbox is
+# meaningless. No sandbox, so no logins, labels, or clock get installed.
+tc_wizard_hard_sbx_create_failure_stops_before_login() {
+  setup="$(install_with_fixture)"
+  # `sbx daemon status` and `sbx ls` stay healthy (so prereqs pass and the name
+  # reads as absent); only `sbx create` fails, emitting the real registry error.
+  printf 'ERROR: encode registry auth: registry credentials for "docker/sandbox-templates:codex-docker": cannot prompt the user for password\n' \
+    | wc_stub_stdout_sub sbx create
+  wc_stub_exit_sub sbx create 1
+
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  rc=$?
+  set -e
+
+  [ "$rc" -ne 0 ] || wc_fail "a hard sbx create failure must stop the wizard"
+  # sbx's own stderr is surfaced, not swallowed.
+  assert_contains "$out" "registry credentials" "surfaces sbx's real error"
+  assert_contains "$out" "sbx create failed" "names the create failure as fatal"
+  assert_not_contains "$out" "may already exist" "never masks the failure as already-exists"
+  # Checked `sbx ls` first, then attempted the create.
+  j="$(wc_journal)"
+  assert_contains "$j" "sbx ls" "checks for an existing sandbox first"
+  assert_contains "$j" "sbx create --name testrepo-afk-implement" "attempted the create"
+  # Stopped before the login step and everything after it.
+  assert_not_contains "$j" "sbx run --name testrepo-afk-implement --" "no login shell/verify after a failed create"
+  assert_not_contains "$j" "gh label create" "no labels after a failed create"
+  assert_not_contains "$j" "launchctl load" "no clock after a failed create"
+  [ ! -f "$(plist)" ] || wc_fail "no clock installed after a failed create"
+}
+
+# A sandbox that already exists is a clean reuse, not an error: `sbx ls` reports
+# the name, so the wizard skips `sbx create` entirely and proceeds (issue #22).
+tc_wizard_existing_sandbox_is_reused_not_recreated() {
+  setup="$(install_with_fixture)"
+  # `sbx ls` lists both loop sandboxes by name.
+  printf '%s\n%s\n' "$(sandbox implement)" "$(sandbox review)" | wc_stub_stdout_sub sbx ls
+
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+
+  j="$(wc_journal)"
+  assert_contains "$j" "sbx ls" "checks for an existing sandbox"
+  assert_contains "$out" "exists (reusing)" "reports the reuse as a positive ok path"
+  # Reuse is not a failure — the wizard proceeds all the way to the clock.
+  assert_file_exists "$(plist)" "existing sandboxes let the wizard reach the clock"
+  # LAST assertion must discriminate: the framework runs each tc_* as the tail of
+  # an `if out="$(... )"`, which disables set -e inside, so only the final command
+  # decides pass/fail. `assert_file_exists "$(plist)"` above is true on main too
+  # (main proceeds to the clock), so it cannot guard the reuse path. This does:
+  # main always calls `sbx create`, so this line fails there and passes here.
+  assert_not_contains "$j" "sbx create" "an existing sandbox is reused, never re-created"
+}
+
 tc_wizard_verifies_agent_and_gh_auth_from_outside() {
   setup="$(install_with_fixture)"
   WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
