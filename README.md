@@ -55,8 +55,9 @@ decisions are recorded in [docs/adr/](docs/adr/).
 
 - macOS for the default launchd clock (the wizard also prints a Claude Desktop
   routine alternative, or you can fire `loop.sh` manually)
-- Docker, with the daemon running
-- `sbx` — the sandbox CLI the agents run in
+- `sbx` — Docker Sandboxes, the CLI the agents run in (Docker Desktop is **not**
+  required; sbx runs its own daemon — on macOS each sandbox is a microVM). The
+  wizard gates on `sbx daemon status`, not a host Docker daemon.
 - `gh`, authenticated on the host for your target repo
 - `git` and `envsubst`
 - The agent CLIs you configure per phase: `claude` and/or `codex`

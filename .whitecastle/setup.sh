@@ -5,9 +5,10 @@
 # `setup.sh` (no args) runs the WIZARD: it walks an operator start-to-finish
 # through installing the loop into the target repo this payload sits in —
 #
-#   1. Prerequisites, checked BEFORE any state is created: Docker daemon running,
-#      sbx, gh authenticated on the host, git, envsubst. Any failure stops the
-#      wizard up front, having changed nothing.
+#   1. Prerequisites, checked BEFORE any state is created: the sbx daemon ready
+#      (Docker Sandboxes' own daemon — Docker Desktop is NOT required), gh
+#      authenticated on the host, git, envsubst. Any failure stops the wizard up
+#      front, having changed nothing.
 #   2. Config: if `.whitecastle/config` is missing it is created from
 #      config.example, then the required values (repo URL, label/branch prefixes,
 #      per-phase agents, verify commands/baseline) are collected and validated.
@@ -30,13 +31,13 @@
 #      instructions or manual-only.
 #
 # `setup.sh doctor` RE-RUNS every wizard verification without mutating anything —
-# config presence/values, Docker, both sandboxes' agent auth, gh auth in each
-# sandbox and on the host, base-clone freshness, and the clock — then reports the
-# last LOOP_STATUS per phase from the logs.
+# config presence/values, the sbx daemon, both sandboxes' agent auth, gh auth in
+# each sandbox and on the host, base-clone freshness, and the clock — then reports
+# the last LOOP_STATUS per phase from the logs.
 #
 # Real-environment changes (sandbox creation, logins, schedules) are operator
 # steps by design; nothing here is ever run by tests or CI. Under the test harness
-# gh/sbx/docker/launchctl resolve to journaling stubs on PATH, $HOME/$TMPDIR are
+# gh/sbx/launchctl resolve to journaling stubs on PATH, $HOME/$TMPDIR are
 # throwaway temp dirs, git runs against local file:// fixtures, and interactive
 # prompts collapse to their defaults (WC_ASSUME_YES), so a test run cannot create
 # a sandbox, touch real gh, or load a schedule.
@@ -122,13 +123,22 @@ pause() {
 
 check_prereqs() {
   ok=1
-  if have docker && docker info >/dev/null 2>&1; then
-    say "  ok   docker daemon running"
+  # Gate on sbx's OWN daemon, never a host Docker daemon. sbx (Docker Sandboxes)
+  # runs a self-contained daemon and does not require Docker Desktop — on macOS
+  # each sandbox is a microVM on Apple's Virtualization.framework — so `docker
+  # info` would probe the wrong daemon and could refuse a healthy install. The
+  # host needs `sbx`, not `docker`. `sbx daemon status` is the native readiness
+  # probe (sbx also auto-starts its daemon on first use); `sbx diagnose` is the
+  # heavier fallback if a stronger probe is ever wanted.
+  if ! have sbx; then
+    warn "  FAIL sbx not found on PATH (install Docker Sandboxes: https://docs.docker.com/ai/sandboxes/)"
+    ok=0
+  elif sbx daemon status >/dev/null 2>&1; then
+    say "  ok   sbx daemon ready"
   else
-    warn "  FAIL docker daemon not running (start Docker Desktop)"
+    warn "  FAIL sbx daemon not ready (start it with: sbx daemon start)"
     ok=0
   fi
-  if have sbx; then say "  ok   sbx present"; else warn "  FAIL sbx not found on PATH"; ok=0; fi
   if have gh && gh auth status >/dev/null 2>&1; then
     say "  ok   gh authenticated on host"
   else
@@ -552,7 +562,9 @@ doctor() {
   say ""
 
   say "== environment =="
-  doctor_check "docker daemon running" docker info
+  # sbx's own daemon, not a host Docker daemon (sbx does not require Docker
+  # Desktop). Mirrors the wizard's check_prereqs readiness probe.
+  doctor_check "sbx daemon ready" sbx daemon status
   doctor_check "gh authenticated on host" gh auth status
   say ""
 

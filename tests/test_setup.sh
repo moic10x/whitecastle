@@ -32,20 +32,40 @@ install_with_fixture() {
 
 # --- prereqs: any failure stops before any state is created ------------------
 
-tc_prereq_docker_down_stops_before_mutations() {
-  wc_stub_exit docker 1
+# The prereq gate is on sbx's OWN daemon (Docker Sandboxes), NOT a host Docker
+# daemon: sbx does not require Docker Desktop. When the sbx readiness probe fails,
+# the wizard stops before building any state, with an sbx-specific remedy — and
+# never the old "start Docker Desktop" message.
+tc_prereq_sbx_daemon_down_stops_before_mutations() {
+  wc_stub_exit sbx 1
   setup="$(install_with_fixture)"
   set +e
   out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
   rc=$?
   set -e
   [ "$rc" -ne 0 ] || wc_fail "failed prereqs must exit non-zero"
-  assert_contains "$out" "docker daemon not running"
+  assert_contains "$out" "sbx daemon" "reports the sbx daemon check by name"
+  assert_contains "$out" "sbx daemon start" "gives an sbx-specific remedy"
+  assert_not_contains "$out" "Docker Desktop" "no wrong-daemon remedy"
   assert_no_dir "$(base_clone)" "no base clone before prereqs pass"
   assert_no_dir "$(tickpath implement)" "no tick path before prereqs pass"
   assert_not_contains "$(wc_journal)" "sbx create" "no sandbox before prereqs pass"
   assert_not_contains "$(wc_journal)" "gh label create" "no labels before prereqs pass"
   [ ! -f "$(plist)" ] || wc_fail "no clock installed before prereqs pass"
+}
+
+# Prereqs pass with sbx present and its daemon healthy — no host Docker daemon and
+# no `docker` binary are consulted at all. The readiness probe journalled is the
+# sbx daemon check, never `docker info`, and the wizard proceeds to build state.
+tc_prereq_passes_without_docker() {
+  setup="$(install_with_fixture)"
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  assert_contains "$out" "sbx daemon ready" "reports the sbx daemon readiness check"
+  assert_not_contains "$out" "docker" "prereqs never mention docker"
+  j="$(wc_journal)"
+  assert_contains "$j" "sbx daemon status" "probes the sbx daemon"
+  assert_not_contains "$j" "docker info" "never probes a host Docker daemon"
+  assert_dir_exists "$(base_clone)/.git" "prereqs passed and the wizard built state"
 }
 
 tc_prereq_gh_unauth_stops_before_mutations() {
@@ -206,7 +226,8 @@ tc_doctor_is_read_only_and_reports_last_status() {
 
   # Re-runs the wizard verifications, read-only.
   j="$(wc_journal)"
-  assert_contains "$j" "docker info" "checks docker"
+  assert_contains "$j" "sbx daemon status" "checks the sbx daemon"
+  assert_not_contains "$j" "docker info" "never probes a host Docker daemon"
   assert_contains "$j" "gh auth status" "checks host gh auth"
   assert_contains "$j" "sbx run --name testrepo-afk-implement -- gh auth status" "checks gh in sandbox"
   assert_contains "$j" ".codex/auth.json" "checks review agent auth"
@@ -223,15 +244,16 @@ tc_doctor_is_read_only_and_reports_last_status() {
   assert_contains "$out" "LOOP_STATUS: CLEAN" "review status reported"
 }
 
-tc_doctor_fails_when_docker_down() {
-  wc_stub_exit docker 1
+tc_doctor_fails_when_sbx_daemon_down() {
+  wc_stub_exit sbx 1
   setup="$(seed_doctor_state)"
   set +e
   out="$(WC_ASSUME_YES=1 bash "$setup" doctor 2>&1)"
   rc=$?
   set -e
   [ "$rc" -ne 0 ] || wc_fail "doctor must fail when a check fails"
-  assert_contains "$out" "docker daemon running" "reports the failing check"
+  assert_contains "$out" "sbx daemon ready" "reports the failing sbx daemon check"
+  assert_not_contains "$out" "Docker Desktop" "no wrong-daemon remedy"
   assert_contains "$out" "problem" "summarises problems"
 }
 

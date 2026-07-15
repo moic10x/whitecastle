@@ -34,7 +34,7 @@
 # tail of its per-tick log. The operator and clock only ever read that line.
 #
 # Real-environment mutation stays out of tests by construction: under the test
-# harness gh/sbx/docker resolve to journaling stubs on PATH, $HOME/$TMPDIR are
+# harness gh/sbx resolve to journaling stubs on PATH, $HOME/$TMPDIR are
 # throwaway temp dirs, and git runs against local file:// fixtures.
 set -euo pipefail
 

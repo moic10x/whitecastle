@@ -72,6 +72,52 @@ Verified usage (`sbx create --help`): `sbx create [flags] AGENT PATH [PATH...]`,
 with `--name` a real flag. The wizard's `sbx create --name "$sbx_name" "$agent"
 "$tick"` (flags before the `AGENT PATH` positionals) matches.
 
+### `sbx daemon status` — wizard/doctor readiness gate (issue #14)
+
+The setup wizard's `check_prereqs` and the doctor gate on **sbx's own daemon**,
+never a host Docker daemon: sbx (Docker Sandboxes) runs a self-contained daemon
+and **does not require Docker Desktop** (official docs:
+<https://docs.docker.com/ai/sandboxes/get-started/> — "Docker Desktop is not
+required to use `sbx`"). On macOS each sandbox is a microVM on Apple's
+Virtualization.framework; `docker info` would probe the wrong daemon and could
+refuse a healthy install. `docker` is no longer consulted anywhere in the payload.
+
+Verified usage (`sbx daemon status --help`, sbx v0.35.0, read-only):
+
+```
+sbx daemon status [flags]
+    --json   Output as JSON
+```
+
+`sbx daemon` subcommands (`sbx daemon --help`): `start`, `status`, `stop`,
+`log-level`.
+
+**Healthy shape — verified live, read-only** (`sbx daemon status` with the daemon
+running; a status probe creates no sandbox, performs no login, touches no
+schedule, so it is within the read-only verification bounds):
+
+```
+Status: running
+Socket: /Users/<user>/Library/Application Support/com.docker.sandboxes/sandboxes/sandboxd/sandboxd.sock
+Logs: /Users/<user>/Library/Application Support/com.docker.sandboxes/sandboxes/sandboxd/daemon.log
+```
+
+- **Exit code 0** when the daemon is running (verified).
+- `--json` emits the same three fields as a JSON object
+  (`{"status":"running","socket":…,"logs":…}`) — also verified live.
+
+The engine/wizard only ever consume the **exit code** (`sbx daemon status
+>/dev/null 2>&1`), never the text, so the exact wording above is informational.
+
+**Failing shape — NOT verified here.** The exit code and message when the daemon
+is **down** could not be captured read-only: stopping the daemon (`sbx daemon
+stop`) is a real mutation that would break the operator's running loop, so it was
+not exercised. The gate assumes a **non-zero** exit when the daemon is not ready
+(the standard convention, and what `status` implies); if a live-down run ever
+shows `status` exits 0 while reporting a not-running state, the probe must switch
+to parsing `Status:` or to `sbx diagnose`. Flagged here per the verified-never-
+guessed rule.
+
 ## `claude` — implement phase (headless)
 
 Verified usage (`claude --help`):
