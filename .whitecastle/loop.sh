@@ -258,10 +258,23 @@ run_phase() {
 
   # A clone of the base points origin at the base clone; re-point it at the real
   # repo so the agent's push/gh inside the sandbox reach the true remote.
+  #
+  # ensure_base_clone's fetch refreshes only the base clone's remote-tracking
+  # refs — its local default branch stays frozen at base-creation time — so this
+  # clone checks out that stale branch and inherits a stale origin/<branch> too.
+  # Bring the tick current against the REAL remote before dispatch, so the agent's
+  # preflight/dependency assessment runs on today's <branch> rather than a tree
+  # frozen at install time (issue #19). Freshness must not depend on the agent
+  # later running its own `git fetch`. A fetch failure degrades to the base's
+  # state (as ensure_base_clone does) rather than aborting the tick.
   {
     git clone "$base_clone" "$tick_path"
     git -C "$tick_path" remote set-url origin "$repo_url"
-    echo "fresh clone ready at $tick_path (origin=$repo_url)"
+    tick_branch="$(git -C "$tick_path" symbolic-ref --short HEAD)"
+    git -C "$tick_path" fetch origin \
+      || echo "tick fetch failed (continuing with base clone state)"
+    git -C "$tick_path" reset --hard "origin/$tick_branch"
+    echo "fresh clone ready at $tick_path (origin=$repo_url, synced to origin/$tick_branch)"
   } >>"$log" 2>&1
 
   # --- render this phase's prompt fresh at tick time ------------------------

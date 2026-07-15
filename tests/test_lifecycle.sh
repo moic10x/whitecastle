@@ -411,6 +411,47 @@ tc_base_clone_matching_origin_proceeds() {
   assert_dir_exists "$(tickpath implement)/.git"
 }
 
+# --- tick clone freshness: never inherit the base clone's stale tree (#19) ----
+
+# ensure_base_clone's `git fetch` refreshes only the base clone's remote-tracking
+# refs; its local default branch stays frozen at base-creation time. A tick cloned
+# from that base would check out the stale branch AND inherit a stale
+# origin/<branch>, so the agent's preflight/dependency assessment runs against a
+# tree frozen at install time (the pong-game E2E symptom: an implement tick BLOCKED
+# an issue as missing an already-merged dependency). The engine must bring the
+# fresh tick clone current against the REAL remote before dispatch.
+tc_tick_clone_is_current_not_frozen_at_base_creation() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+
+  # A base clone that already exists, frozen at the remote's original state
+  # (README only) — its local main will NOT advance when ensure_base_clone fetches.
+  mkdir -p "$HOME/loops"
+  git clone -q "$url" "$HOME/loops/testrepo-base"
+
+  # The remote moves on AFTER the base clone was created: a later commit adds a
+  # dependency package, exactly like the merged PRs in the pong-game run.
+  work="$WC_ROOT/advance"
+  git clone -q "$url" "$work"
+  printf 'package\n' >"$work/DEPENDENCY.txt"
+  git -C "$work" -c user.email=harness@test -c user.name=harness add DEPENDENCY.txt
+  git -C "$work" -c user.email=harness@test -c user.name=harness commit -q -m "add dependency"
+  git -C "$work" -c user.email=harness@test -c user.name=harness push -q origin main
+  head_sha="$(git -C "$work" rev-parse HEAD)"
+
+  printf '1\n' | wc_stub_stdout gh
+  printf 'LOOP_STATUS: DONE\n' | wc_stub_stdout sbx
+
+  run_loop implement >/dev/null 2>&1
+
+  tick="$(tickpath implement)"
+  # The checkout carries the newly-merged dependency, not the base's frozen tree.
+  assert_file_exists "$tick/DEPENDENCY.txt" "tick checkout must reflect today's remote, not the stale base"
+  # origin/<branch> — what the agent's preflight reads — is the real remote's tip.
+  assert_eq "$(git -C "$tick" rev-parse origin/main)" "$head_sha" "origin/main must track the real remote's tip"
+  assert_eq "$(git -C "$tick" rev-parse HEAD)" "$head_sha" "HEAD reset to the current origin/main"
+}
+
 # --- slug derivation: blank REPO_SLUG defaults to the repo basename (Gap 2) ---
 
 # A blank REPO_SLUG with a set REPO_URL must resolve to the repo basename, so two
