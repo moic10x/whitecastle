@@ -297,19 +297,23 @@ run_phase() {
   fi
   agent_argv=("${WC_AGENT_ARGV[@]}")
 
-  # --- run the agent, re-attached to the phase's named sandbox --------------
-  # `sbx run --name <sandbox> -- <agent argv>` is the verified re-attach shape
-  # (docs/cli-shapes.md in the White Castle source repo): the agent is read from
-  # the sandbox spec, so only --name
-  # and the post-`--` agent argv are passed. The transcript is captured to a
-  # sidecar (never folded into the log) so the agent's own LOOP_STATUS lines
-  # cannot be confused with the engine's single terminal one. The agent's exit
-  # code is recorded but never decides the tick: the outcome comes from the
-  # transcript tail.
+  # --- run the agent in the phase's named sandbox ---------------------------
+  # `sbx exec <sandbox> <agent> <agent argv>` is the non-interactive dispatch
+  # shape (docs/cli-shapes.md in the White Castle source repo). `sbx run --name
+  # … --` is a pty-oriented *attach*: run headless with stdout piped (exactly how
+  # the engine and the clock invoke it) it swallows the agent's output and dies
+  # with "inspect exec: context deadline exceeded" (issue #16). `sbx exec` is the
+  # non-interactive primitive — it starts a stopped sandbox, passes argv verbatim,
+  # and captures stdout cleanly. Unlike `run`, `exec` does not read the sandbox's
+  # baked agent, so the agent binary ($agent, claude or codex) is named explicitly
+  # as the first positional. The transcript is captured to a sidecar (never folded
+  # into the log) so the agent's own LOOP_STATUS lines cannot be confused with the
+  # engine's single terminal one. The agent's exit code is recorded but never
+  # decides the tick: the outcome comes from the transcript tail.
   transcript="${log%.log}.transcript"
   echo "running $agent in sandbox $sandbox_name (transcript: $transcript)" >>"$log"
   set +e
-  sbx run --name "$sandbox_name" -- "${agent_argv[@]}" >"$transcript" 2>&1
+  sbx exec "$sandbox_name" "$agent" "${agent_argv[@]}" >"$transcript" 2>&1
   agent_rc=$?
   set -e
   echo "agent ($agent) exited $agent_rc" >>"$log"
