@@ -17,11 +17,14 @@ is only observable from a live run it is called out explicitly below.
 
 | CLI | Version | How obtained (read-only) |
 | --- | --- | --- |
-| `codex` | `codex-cli 0.132.0` | `codex --version` |
+| `codex` | `codex-cli 0.142.4` | observed live during the pong-game E2E QA run (2026-07-15, issue #21) |
 | `claude` | `2.1.209 (Claude Code)` | `claude --version` |
 | `sbx` | `sbx version v0.35.0` | `sbx version` |
 
-Verified on macOS (darwin) on 2026-07-14.
+Verified on macOS (darwin) on 2026-07-14. `codex` bumped to 0.142.4 on
+2026-07-15 (issue #21): 0.142.x changed the text-mode token-usage summary — see
+the codex token-reporting section below. The argv shapes above (`codex exec
+[OPTIONS] [PROMPT]`) were unaffected.
 
 ## `sbx` — sandbox lifecycle
 
@@ -191,7 +194,33 @@ the verified `codex exec [OPTIONS] [PROMPT]` shape. The v1 build appended `-m`
 `codex exec` surfaces token usage two ways: a human-readable end-of-run summary
 in default text output, and structured JSONL token events under `--json`. The
 engine runs codex in default text mode and best-effort greps the summary for a
-`tokens used … <n>` figure (`wc_agent codex tokens`), taking the last match.
+`tokens used` figure (`wc_agent codex tokens`), taking the last match.
+
+**Summary shape changed in 0.142.x (issue #21).** The two observed text-mode
+shapes are:
+
+```
+tokens used: 12345          # codex-cli 0.132.0 — figure on the same line
+```
+
+```
+tokens used                 # codex-cli 0.142.x — figure on the NEXT line,
+31,698                      #   comma-grouped (thousands separators)
+```
+
+The 0.132.0-era grep (`tokens used[^0-9]*[0-9]+`, same-line only) never matched
+the 0.142.x shape, so every codex tick silently logged `LOOP_TOKENS: UNKNOWN`
+(observed across four real ticks: 31,698 / 39,250 / 10,798 / 72,983). The parser
+now matches the label line **plus the line after it** and takes the last numeric
+run, tolerating thousands separators and stripping them:
+
+```
+grep -A1 -Ei 'tokens used' "$1" | grep -Eo '[0-9][0-9,]*' | tail -n 1 | tr -d ,
+```
+
+This is tolerant of **both** the old same-line and the new next-line
+comma-grouped shapes; both are covered by regression tests in
+`tests/test_invocation.sh`.
 
 The exact literal wording of codex's text-mode usage summary is only observable
 from a **live** `codex exec` run (auth + token spend), which read-only

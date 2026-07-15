@@ -237,11 +237,23 @@ tc_transcript_saved_to_sidecar() {
 # LOOP_TOKENS (best-effort, per-CLI)
 # ============================================================================
 
-# codex reports a "tokens used" summary -> extracted.
+# codex reports a "tokens used" summary -> extracted. Old same-line shape
+# (codex-cli 0.132.0, "tokens used: 12345").
 tc_tokens_codex_scripted() {
   prime_dispatch review $'work\ntokens used: 12345\nLOOP_STATUS: CLEAN'
   run_loop review >/dev/null 2>&1
   assert_contains "$(cat "$(phase_log review)")" "LOOP_TOKENS: 12345"
+}
+
+# codex-cli 0.142.x moved the figure to the NEXT line, comma-separated
+# (issue #21). The parser must tolerate this next-line comma-grouped shape and
+# strip the thousands separators.
+tc_tokens_codex_next_line_comma() {
+  prime_dispatch review $'work\ntokens used\n31,698\nLOOP_STATUS: CLEAN'
+  run_loop review >/dev/null 2>&1
+  log="$(cat "$(phase_log review)")"
+  assert_contains "$log" "LOOP_TOKENS: 31698" "next-line comma-grouped figure parsed, commas stripped"
+  assert_not_contains "$log" "LOOP_TOKENS: UNKNOWN" "the new codex shape must not read as UNKNOWN"
 }
 
 # claude reports usage as JSON fields -> extracted.

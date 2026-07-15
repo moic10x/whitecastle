@@ -232,9 +232,13 @@ wc_agent() {
           WC_AGENT_ARGV+=("$1")
           ;;
         tokens)
-          # codex exec prints a token-usage summary, e.g. "tokens used: 12345".
-          grep -Eio 'tokens used[^0-9]*[0-9]+' \
-            "$1" 2>/dev/null | grep -Eo '[0-9]+' | tail -n 1
+          # codex exec prints a "tokens used" summary. codex-cli 0.132.0 kept the
+          # figure on the same line ("tokens used: 12345"); 0.142.x moved it to the
+          # next line, comma-grouped ("tokens used\n31,698"). Match the label line
+          # plus the line after it (-A1), take the last numeric run (thousands
+          # separators allowed), then strip commas. Tolerant of both shapes.
+          grep -A1 -Ei 'tokens used' \
+            "$1" 2>/dev/null | grep -Eo '[0-9][0-9,]*' | tail -n 1 | tr -d ,
           ;;
         credfile)
           # shellcheck disable=SC2016  # $HOME is literal: expanded in-container, not on host
