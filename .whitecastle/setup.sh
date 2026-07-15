@@ -129,15 +129,21 @@ pause() {
 # ("cannot prompt the user for password"). `sbx daemon status` stays green while
 # `sbx create` is doomed (issue #23; the masked failure behind #22). `sbx
 # diagnose` surfaces the wall as an Authentication warning but still exits 0, so
-# we scan its output rather than trust the exit code: return non-zero when any
-# line pairs an authentication token with a problem word. The match is a tolerant
-# heuristic — the exact failing wording is only observable from a live broken-auth
-# run (see docs/cli-shapes.md) — and a healthy "Authentication: ok" line, having
-# no problem word, does not trip it.
+# we scan its output rather than trust the exit code: return non-zero when a
+# problem word appears in the authentication vicinity — on an auth-keyword line
+# itself OR within the two lines after one, because the warning may split across
+# lines (an "Authentication" header with the detail underneath). The match is a
+# tolerant heuristic — the exact failing wording is only observable from a live
+# broken-auth run (see docs/cli-shapes.md) — and a healthy "Authentication: ok"
+# line, having no problem word on it or near it, does not trip it.
 sbx_registry_auth_ok() {
-  sra_out="$(sbx diagnose 2>&1 || true)"
-  ! printf '%s\n' "$sra_out" | grep -qiE \
-    '(auth.*(warn|fail|error|unavailable|denied|cannot|missing|invalid))|((warn|fail|error|unavailable|denied|cannot|missing|invalid).*auth)'
+  auth_problem_words='warn|fail|error|unavailable|denied|cannot|missing|invalid'
+  auth_diag_out="$(sbx diagnose 2>&1 || true)"
+  # grep -A2 keeps each auth-keyword line plus a bounded window after it (the
+  # auth line itself stays in, covering the single-line pairing in either
+  # order); -A is not strict POSIX but is supported by both BSD and GNU grep.
+  ! printf '%s\n' "$auth_diag_out" | grep -iE -A2 'auth' \
+    | grep -qiE "$auth_problem_words"
 }
 
 check_prereqs() {

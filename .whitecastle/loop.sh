@@ -209,10 +209,11 @@ run_phase() {
     # — the classic launchd symptom where the clock runs with a bare system PATH
     # that omits Homebrew. Point at the environment, not gh auth.
     if [ "$gh_rc" -eq 127 ]; then
-      log_status BLOCKED "queue query failed (gh exit 127) — gh not found; check the clock's PATH"
+      gate_hint="gh not found; check the clock's PATH"
     else
-      log_status BLOCKED "queue query failed (gh exit $gh_rc) — check gh auth"
+      gate_hint="check gh auth"
     fi
+    log_status BLOCKED "queue query failed (gh exit $gh_rc) — $gate_hint"
     return 0
   fi
 
@@ -272,16 +273,26 @@ run_phase() {
   # Bring the tick current against the REAL remote before dispatch, so the agent's
   # preflight/dependency assessment runs on today's <branch> rather than a tree
   # frozen at install time (issue #19). Freshness must not depend on the agent
-  # later running its own `git fetch`. A fetch failure degrades to the base's
-  # state (as ensure_base_clone does) rather than aborting the tick.
+  # later running its own `git fetch`. A fetch failure — or a fetch that leaves
+  # no origin/<branch> to reset to — degrades to the base's state (as
+  # ensure_base_clone does) rather than aborting the tick.
   {
     git clone "$base_clone" "$tick_path"
     git -C "$tick_path" remote set-url origin "$repo_url"
     tick_branch="$(git -C "$tick_path" symbolic-ref --short HEAD)"
-    git -C "$tick_path" fetch origin \
-      || echo "tick fetch failed (continuing with base clone state)"
-    git -C "$tick_path" reset --hard "origin/$tick_branch"
-    echo "fresh clone ready at $tick_path (origin=$repo_url, synced to origin/$tick_branch)"
+    # The hard reset only runs when the fetch SUCCEEDED and origin/<branch>
+    # actually exists: after a failed fetch the ref is just the base's frozen
+    # state (resetting to it changes nothing), and a missing remote-tracking
+    # ref — e.g. the remote's default branch renamed away and pruned — would
+    # kill the tick under set -e mid-log, with no LOOP_STATUS tail.
+    if ! git -C "$tick_path" fetch origin; then
+      echo "tick fetch failed (continuing with base clone state)"
+    elif ! git -C "$tick_path" rev-parse --verify --quiet "origin/$tick_branch" >/dev/null; then
+      echo "origin/$tick_branch not found after fetch (continuing with base clone state)"
+    else
+      git -C "$tick_path" reset --hard "origin/$tick_branch"
+    fi
+    echo "fresh clone ready at $tick_path (origin=$repo_url, branch $tick_branch)"
   } >>"$log" 2>&1
 
   # --- render this phase's prompt fresh at tick time ------------------------

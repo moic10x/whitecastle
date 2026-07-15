@@ -472,6 +472,45 @@ tc_tick_clone_is_current_not_frozen_at_base_creation() {
   assert_eq "$(git -C "$tick" rev-parse HEAD)" "$head_sha" "HEAD reset to the current origin/main"
 }
 
+# The freshness reset is guarded (#19 review): when the fetch leaves NO
+# origin/<branch> to reset to, the tick must degrade to the base clone's state
+# — logged, never fatal — not die under set -e mid-tick with no LOOP_STATUS
+# tail. Fixture: the remote's default branch is renamed away after the base
+# clone froze on it, and the operator's global fetch.prune drops the stale
+# remote-tracking ref, so origin/main is absent right after a SUCCESSFUL fetch.
+tc_missing_remote_branch_degrades_to_base_state() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+
+  # A base clone frozen with main checked out.
+  mkdir -p "$HOME/loops"
+  git clone -q "$url" "$HOME/loops/testrepo-base"
+  base_sha="$(git -C "$HOME/loops/testrepo-base" rev-parse HEAD)"
+
+  # The remote renames its default branch away AFTER the base clone exists...
+  remote_path="${url#file://}"
+  git -C "$remote_path" symbolic-ref HEAD refs/heads/trunk
+  git -C "$remote_path" branch -m main trunk
+  # ...and the operator's global git config prunes gone branches on fetch
+  # (written to the hermetic $HOME's .gitconfig, never the real one).
+  git config --global fetch.prune true
+
+  printf '1\n' | wc_stub_stdout gh
+  printf 'LOOP_STATUS: DONE\n' | wc_stub_stdout sbx
+
+  run_loop implement >/dev/null 2>&1
+
+  # The tick survives to a normal verdict on the base's state. The pre-guard
+  # symptom is a log with NO LOOP_STATUS tail (set -e death mid-clone), so the
+  # three checks are chained as the tc's single final command — its verdict
+  # gates the test (the harness only fails a tc on its last command's status).
+  log="$(phase_log implement)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: DONE" \
+    && assert_one_loop_status "$log" \
+    && assert_eq "$(git -C "$(tickpath implement)" rev-parse HEAD)" "$base_sha" \
+      "tick degrades to the base clone's state when origin/<branch> is gone"
+}
+
 # --- slug derivation: blank REPO_SLUG defaults to the repo basename (Gap 2) ---
 
 # A blank REPO_SLUG with a set REPO_URL must resolve to the repo basename, so two

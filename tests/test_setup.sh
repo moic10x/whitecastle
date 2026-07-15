@@ -92,6 +92,29 @@ tc_prereq_registry_auth_wall_stops_before_mutations() {
   [ ! -f "$(plist)" ] || wc_fail "no clock when registry auth fails"
 }
 
+# Regression (issue #23 hardening): the diagnose warning may SPLIT across lines —
+# an "Authentication" header with the detail (and all the problem words) on the
+# next line. A same-line-only match would falsely pass this doomed install; the
+# probe must catch problem words within a bounded window after an auth-keyword
+# line and still stop the wizard before any state is built.
+tc_prereq_registry_auth_wall_multiline_warning_stops() {
+  # Header line mentions auth with no problem word; detail line carries the
+  # problem words with no auth token. No single line pairs the two.
+  printf 'Daemon: running\nAuthentication\n  WARNING: credential helper unavailable (cannot prompt the user for password)\n' | wc_stub_stdout sbx
+  setup="$(install_with_fixture)"
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "a multi-line auth warning must stop the wizard before mutations"
+  assert_contains "$(wc_journal)" "sbx diagnose" "prereqs run the sbx diagnose auth probe"
+  assert_contains "$out" "registry auth" "reports the registry-auth failure by name"
+  assert_no_dir "$(base_clone)" "no base clone when registry auth fails"
+  assert_not_contains "$(wc_journal)" "sbx create" "no sandbox when registry auth fails"
+  assert_not_contains "$(wc_journal)" "gh label create" "no labels when registry auth fails"
+  [ ! -f "$(plist)" ] || wc_fail "no clock when registry auth fails"
+}
+
 tc_prereq_gh_unauth_stops_before_mutations() {
   wc_stub_exit gh 1
   setup="$(install_with_fixture)"

@@ -45,6 +45,15 @@ wc_stub_exit gh 3                        # gh's next exit code
 assert_journal_contains "gh issue list --label AFK:implement"
 ```
 
+The `_sub` variants script one **subcommand** only (keyed on the tool's first
+arg) and win over the tool-wide response — so e.g. `sbx create` can fail while
+`sbx daemon status` / `sbx ls` stay healthy:
+
+```sh
+printf 'no space\n' | wc_stub_stdout_sub sbx create   # stdout for `sbx create` only
+wc_stub_exit_sub sbx create 1                          # `sbx create` fails; other verbs exit 0
+```
+
 ## Installing the payload into a throwaway target
 
 `wc_install_payload [target]` copies `.whitecastle/` into `<target>/.whitecastle`

@@ -249,8 +249,10 @@ sbx exec -u root <sbx> chown -R agent <container-path>
 Until such a scripted path is verified end-to-end (chown included), the wizard's
 interactive per-sandbox login remains the only supported seeding method; it
 avoids the pitfall because the credentials are written by `agent` in the first
-place. The engine drives sandboxes only with `sbx run --name … --` (re-attach)
-and `sbx stop` (above); it never uses `sbx cp`.
+place. The engine drives sandboxes only with `sbx exec <sandbox> <agent>
+<argv>` (non-interactive dispatch, above) and `sbx stop`; `sbx run --name … --`
+remains only as the operator's interactive attach shape for that login flow. The
+engine never uses `sbx cp`.
 
 ## `claude` — implement phase (headless)
 
