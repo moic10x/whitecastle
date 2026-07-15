@@ -121,6 +121,25 @@ pause() {
 # Wizard
 # =============================================================================
 
+# Registry-auth readiness probe (issue #23), shared by the wizard's check_prereqs
+# and the doctor. A healthy sbx daemon is necessary but NOT sufficient: `sbx
+# create` must PULL docker/sandbox-templates:* from the image registry, and on
+# macOS that pull authenticates through the keychain credential helper
+# (credsStore: desktop), which a non-interactive/SSH session cannot reach
+# ("cannot prompt the user for password"). `sbx daemon status` stays green while
+# `sbx create` is doomed (issue #23; the masked failure behind #22). `sbx
+# diagnose` surfaces the wall as an Authentication warning but still exits 0, so
+# we scan its output rather than trust the exit code: return non-zero when any
+# line pairs an authentication token with a problem word. The match is a tolerant
+# heuristic — the exact failing wording is only observable from a live broken-auth
+# run (see docs/cli-shapes.md) — and a healthy "Authentication: ok" line, having
+# no problem word, does not trip it.
+sbx_registry_auth_ok() {
+  sra_out="$(sbx diagnose 2>&1 || true)"
+  ! printf '%s\n' "$sra_out" | grep -qiE \
+    '(auth.*(warn|fail|error|unavailable|denied|cannot|missing|invalid))|((warn|fail|error|unavailable|denied|cannot|missing|invalid).*auth)'
+}
+
 check_prereqs() {
   ok=1
   # Gate on sbx's OWN daemon, never a host Docker daemon. sbx (Docker Sandboxes)
@@ -133,11 +152,19 @@ check_prereqs() {
   if ! have sbx; then
     warn "  FAIL sbx not found on PATH (install Docker Sandboxes: https://docs.docker.com/ai/sandboxes/)"
     ok=0
-  elif sbx daemon status >/dev/null 2>&1; then
-    say "  ok   sbx daemon ready"
-  else
+  elif ! sbx daemon status >/dev/null 2>&1; then
     warn "  FAIL sbx daemon not ready (start it with: sbx daemon start)"
     ok=0
+  else
+    say "  ok   sbx daemon ready"
+    # Daemon-ready is not the same as create-ready: probe registry auth so a pull
+    # the keychain can't satisfy fails HERE, up front, not opaquely at sbx create.
+    if sbx_registry_auth_ok; then
+      say "  ok   sbx registry auth ready"
+    else
+      warn "  FAIL sbx registry auth — 'sbx create' cannot pull docker/sandbox-templates:* (on macOS registry auth uses the keychain credential helper, which needs a logged-in desktop session, not SSH/headless). Diagnose with: sbx diagnose"
+      ok=0
+    fi
   fi
   if have gh && gh auth status >/dev/null 2>&1; then
     say "  ok   gh authenticated on host"
@@ -565,6 +592,9 @@ doctor() {
   # sbx's own daemon, not a host Docker daemon (sbx does not require Docker
   # Desktop). Mirrors the wizard's check_prereqs readiness probe.
   doctor_check "sbx daemon ready" sbx daemon status
+  # Same registry-auth probe as the prereq gate: a green daemon can still be
+  # unable to pull sandbox templates (issue #23).
+  doctor_check "sbx registry auth ready" sbx_registry_auth_ok
   doctor_check "gh authenticated on host" gh auth status
   say ""
 

@@ -68,6 +68,30 @@ tc_prereq_passes_without_docker() {
   assert_dir_exists "$(base_clone)/.git" "prereqs passed and the wizard built state"
 }
 
+# A healthy sbx daemon is necessary but NOT sufficient (issue #23): `sbx create`
+# must pull docker/sandbox-templates:* from the registry, and on macOS registry
+# auth goes through the keychain credential helper, unreachable from a
+# non-interactive/SSH session. `sbx daemon status` stays green while the pull is
+# doomed; `sbx diagnose` surfaces it as an Authentication warning. The prereq
+# gate runs that diagnose probe and must stop BEFORE any state is built.
+tc_prereq_registry_auth_wall_stops_before_mutations() {
+  # Daemon status still exits 0; diagnose reports the keychain/registry auth wall.
+  printf 'Daemon: running\nAuthentication: WARNING - cannot pull docker/sandbox-templates: credential helper unavailable (cannot prompt the user for password)\n' | wc_stub_stdout sbx
+  setup="$(install_with_fixture)"
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "a registry-auth wall must stop the wizard before mutations"
+  assert_contains "$(wc_journal)" "sbx diagnose" "prereqs run the sbx diagnose auth probe"
+  assert_contains "$out" "registry auth" "reports the registry-auth failure by name"
+  assert_no_dir "$(base_clone)" "no base clone when registry auth fails"
+  assert_no_dir "$(tickpath implement)" "no tick path when registry auth fails"
+  assert_not_contains "$(wc_journal)" "sbx create" "no sandbox when registry auth fails"
+  assert_not_contains "$(wc_journal)" "gh label create" "no labels when registry auth fails"
+  [ ! -f "$(plist)" ] || wc_fail "no clock when registry auth fails"
+}
+
 tc_prereq_gh_unauth_stops_before_mutations() {
   wc_stub_exit gh 1
   setup="$(install_with_fixture)"
@@ -255,6 +279,23 @@ tc_doctor_fails_when_sbx_daemon_down() {
   assert_contains "$out" "sbx daemon ready" "reports the failing sbx daemon check"
   assert_not_contains "$out" "Docker Desktop" "no wrong-daemon remedy"
   assert_contains "$out" "problem" "summarises problems"
+}
+
+# Doctor runs the same registry-auth probe as the prereq gate (issue #23): the
+# daemon can be green while `sbx create` is doomed by a keychain/registry auth
+# wall, so doctor probes `sbx diagnose` and fails (read-only) when it warns.
+tc_doctor_fails_when_registry_auth_wall() {
+  printf 'Authentication: WARNING - cannot pull docker/sandbox-templates: cannot prompt the user for password\n' | wc_stub_stdout sbx
+  setup="$(seed_doctor_state)"
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" doctor 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "doctor must fail on a registry-auth wall"
+  assert_contains "$(wc_journal)" "sbx diagnose" "doctor runs the sbx diagnose auth probe"
+  assert_contains "$out" "registry auth" "doctor reports the failing registry-auth check"
+  assert_not_contains "$(wc_journal)" "sbx create" "doctor mutates nothing"
+  assert_not_contains "$(wc_journal)" "gh label create" "doctor mutates nothing"
 }
 
 tc_doctor_reports_no_ticks_when_logs_absent() {
