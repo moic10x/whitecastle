@@ -62,7 +62,7 @@ wc_load_config
 # else — including literal shell examples like `--body "$BODY"` in prompt prose —
 # survives untouched. Single-quoted on purpose (envsubst, not the shell, reads it).
 # shellcheck disable=SC2016
-WC_RENDER_WHITELIST='${REPO_SLUG} ${LABEL_PREFIX} ${BRANCH_PREFIX} ${REPO_URL} ${VERIFY_CMDS}'
+WC_RENDER_WHITELIST='${REPO_SLUG} ${LABEL_PREFIX} ${BRANCH_PREFIX} ${REPO_URL} ${VERIFY_CMDS} ${GUARD_TEXT}'
 
 # Locks older than this many minutes are treated as crash debris and cleared.
 STALE_LOCK_MINUTES=180
@@ -113,10 +113,18 @@ log_status() {
 # variables expand; literal `$VAR` prose in the template survives untouched.
 # Prints the rendered prompt on stdout; returns non-zero if the template or
 # envsubst is missing so the caller can BLOCK rather than dispatch a blank prompt.
+#
+# GUARD_TEXT (issue #32) is derived fresh per phase via the shared lib's
+# wc_guard_text, which reads $self_hosted (set by wc_load_config from the
+# SELF_HOSTED config knob): the payload-protection guard by default, or the
+# self-hosting guard when this installation's target repo is White Castle's
+# own source repo.
 render_prompt() {
   phase_tpl="$wc_here/prompts/$1.md"
   [ -f "$phase_tpl" ] || return 1
   command -v envsubst >/dev/null 2>&1 || return 2
+  GUARD_TEXT="$(wc_guard_text "$1")"
+  export GUARD_TEXT
   envsubst "$WC_RENDER_WHITELIST" <"$phase_tpl"
 }
 

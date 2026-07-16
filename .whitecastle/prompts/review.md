@@ -7,9 +7,8 @@ comment — must land on GitHub before you stop. This session is exactly one uni
 of work: review one PR end to end, then stop.
 
 You are running inside a fresh clone of the target repo (${REPO_URL}). The
-`.whitecastle/` directory in this clone is the installed loop machinery. Never
-edit anything under `.whitecastle/`, and confine every change to the one PR you
-pick.
+`.whitecastle/` directory in this clone is the installed loop machinery.
+${GUARD_TEXT}
 
 ## Preflight — stop before changing anything
 

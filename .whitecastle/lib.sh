@@ -46,6 +46,7 @@ wc_load_config() {
   review_agent="${REVIEW_AGENT:-codex}"
   implement_model="${IMPLEMENT_MODEL:-}"
   review_model="${REVIEW_MODEL:-}"
+  self_hosted="${SELF_HOSTED:-false}"
 
   # REPO_SLUG namespaces every shared resource (base clone, tick paths, locks,
   # sandboxes, logs, the launchd label). A blank slug must NOT collapse to a
@@ -97,6 +98,44 @@ model_for() {
     implement) printf '%s' "$implement_model" ;;
     review) printf '%s' "$review_model" ;;
   esac
+}
+
+# --- self-hosting payload guard (issue #32) ----------------------------------
+# wc_guard_text <phase>  — the payload-protection guard sentence rendered into
+# that phase's prompt via ${GUARD_TEXT} (whitelist-restricted envsubst,
+# ADR-0002: one template per phase, no forked templates). Depends on
+# $self_hosted, set by wc_load_config; callers must have run it first.
+#
+# Off (default, SELF_HOSTED unset/false): the standard guard — never edit
+# anything under `.whitecastle/`. Correct for every normal target repo, where
+# the payload is installed infrastructure, not the thing being built.
+#
+# On (SELF_HOSTED=true): only correct when this installation's target repo IS
+# White Castle's own source repo, where `.whitecastle/` is the payload — the
+# product itself. Payload edits are put in scope, but every change must still
+# keep verification green before commit, and the installed `.whitecastle/config`
+# — the live loop's own configuration — remains off-limits either way.
+#
+# The trailing scope clause (one issue vs one PR) differs per phase in both
+# modes, so it is parameterized rather than duplicated — as is the "in scope
+# for this <noun>" fragment in the self-hosted guard, which must say "issue"
+# for implement and "PR" for review rather than hard-coding implement's noun
+# into the sentence review's rendered prompt also uses.
+wc_guard_text() {
+  wgt_phase="$1"
+  case "$wgt_phase" in
+    implement) wgt_scope='never touch files outside the scope of the one issue you pick'; wgt_noun='issue' ;;
+    review) wgt_scope='confine every change to the one PR you pick'; wgt_noun='PR' ;;
+    *) wgt_scope=''; wgt_noun='change' ;;
+  esac
+  if [ "${self_hosted:-false}" = "true" ]; then
+    # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prose, not command substitution
+    printf 'This is White Castle'\''s own source repo: the `.whitecastle/` payload is the product itself, so payload edits are in scope for this %s. Every change must still keep verification green before you commit, and the installed `.whitecastle/config` file — this live loop'\''s own configuration — is still never edited. Still %s.' \
+      "$wgt_noun" "$wgt_scope"
+  else
+    # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prose, not command substitution
+    printf 'Never edit anything under `.whitecastle/`, and %s.' "$wgt_scope"
+  fi
 }
 
 # --- owner/name from a clone URL, for `gh --repo` ----------------------------
