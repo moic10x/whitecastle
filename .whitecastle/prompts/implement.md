@@ -33,6 +33,34 @@ Pick the **oldest** issue in the queue — the lowest number labeled
 (`gh issue view <n>`), pull in any parent spec it references, and read the
 relevant source and tests before writing code.
 
+### Check the stuck counter first
+
+Before any implementation work starts — before reading source, before
+branching, before anything else — check whether this issue has already been
+stuck here twice. Every implement-phase blocker comment must begin with a
+fixed, greppable marker so a later tick can count them exactly:
+`${LABEL_PREFIX}-STUCK:` — the configured label prefix followed by `-STUCK:`
+— as the very first characters of the comment body.
+
+Count the prior markers now: the number of comments already on this issue
+whose body begins with that exact marker. Count only marked comments — never
+the implement phase's own PR-number comment (see "Publish and hand off"
+below), a review phase `${LABEL_PREFIX}-BOUNCE:` comment, or a human comment:
+`gh issue view <n> --json comments --jq '[.comments[] | select(.body | startswith("${LABEL_PREFIX}-STUCK:"))] | length'`
+
+- **Two or more prior markers already** (this attempt would be the third):
+  stop the retry loop and hand the issue to a human instead of attempting the
+  work again. This is a terminal hand-off, not another blocker, so do *not*
+  prefix it with the marker:
+  `gh issue edit <n> --remove-label "${LABEL_PREFIX}:implement" --add-label "${LABEL_PREFIX}:blocked"`
+  then `gh issue comment <n> --body "$REASON"`.
+  End with `LOOP_STATUS: BLOCKED — #<n> needs a human after repeated attempts`,
+  without reading source, branching, or touching any files.
+- **Fewer than two prior markers**: proceed. If this tick itself ends BLOCKED
+  after selecting this issue (a dependency, missing context, or an
+  unrecoverable test failure — see below), the blocker comment you leave must
+  begin with the `${LABEL_PREFIX}-STUCK:` marker.
+
 If the issue's body or comments — including a prior tick's own block
 comment — claim a dependency on another issue, treat that claim as
 historical, not authoritative: it reflects the dependency's state at the
@@ -46,12 +74,13 @@ open issue, or you cannot make real progress for another reason (missing
 context, an external dependency, or tests you cannot get to green), hand it
 off to a human instead of leaving it to re-block every tick. Like the review
 phase's terminal hand-off, relabel the issue from `${LABEL_PREFIX}:implement`
-to `${LABEL_PREFIX}:blocked` and comment exactly what a human must fix, then
-end with `LOOP_STATUS: BLOCKED — <what a human must fix>`. Relabeling empties
-the queue so the next tick does not re-pick and re-block it —
+to `${LABEL_PREFIX}:blocked` and comment exactly what a human must fix,
+beginning the comment with the `${LABEL_PREFIX}-STUCK:` marker, then end with
+`LOOP_STATUS: BLOCKED — <what a human must fix>`. Relabeling empties the queue
+so the next tick does not re-pick and re-block it —
 `gh issue edit <n> --remove-label "${LABEL_PREFIX}:implement" --add-label "${LABEL_PREFIX}:blocked"`
-then `gh issue comment <n> --body "$REASON"`. Never guess past missing context,
-and never open a PR you are not confident in.
+then `gh issue comment <n> --body "${LABEL_PREFIX}-STUCK: $REASON"`. Never
+guess past missing context, and never open a PR you are not confident in.
 
 ## Do the work
 
@@ -80,8 +109,9 @@ and never open a PR you are not confident in.
    `${VERIFY_CMDS}`
    A green run exits zero with no failing tests. If the suite is not
    green and you cannot restore it, do not open a PR — hand the issue off exactly
-   as above (relabel `${LABEL_PREFIX}:implement` → `${LABEL_PREFIX}:blocked` and
-   comment the reason) and end with `LOOP_STATUS: BLOCKED — <reason>`.
+   as above: relabel `${LABEL_PREFIX}:implement` → `${LABEL_PREFIX}:blocked` and
+   comment the reason, beginning it with the `${LABEL_PREFIX}-STUCK:` marker,
+   then end with `LOOP_STATUS: BLOCKED — <reason>`.
 4. **Commit.** Make one commit. Start its message with `${LABEL_PREFIX}: `, then
    state what was done, which issue it closes, the key decisions, and the files
    changed.
@@ -101,9 +131,10 @@ and never open a PR you are not confident in.
    reviewer can find it — for example:
    `gh issue edit <n> --remove-label "${LABEL_PREFIX}:implement" --add-label "${LABEL_PREFIX}:review"`
    followed by `gh issue comment <n> --body "$COMMENT"`.
-   This PR-number comment is not a bounce-back: never begin it with the review
-   phase's `${LABEL_PREFIX}-BOUNCE:` marker, so the review phase never miscounts
-   it as one.
+   This PR-number comment is not a bounce-back and not a blocker: never begin
+   it with the review phase's `${LABEL_PREFIX}-BOUNCE:` marker or this phase's
+   own `${LABEL_PREFIX}-STUCK:` marker, so neither phase ever miscounts it as
+   one.
    Do not close the issue and do not merge the PR — merging is a human's call.
 
 ## End of run
@@ -113,4 +144,4 @@ End with exactly one `LOOP_STATUS:` line as the very last line of your output:
 - `LOOP_STATUS: DONE — implemented #<issue>, PR #<pr> (${BRANCH_PREFIX}/<slug>)`
 - `LOOP_STATUS: IDLE — <why there is nothing to do>` (empty or no actionable queue)
 - `LOOP_STATUS: BLOCKED — <what a human must fix>` (query failure, dirty tree,
-  unrecoverable verification, or missing context)
+  unrecoverable verification, missing context, or a two-strike stuck hand-off)

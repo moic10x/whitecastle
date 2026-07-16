@@ -195,6 +195,81 @@ tc_render_implement_rework_adopts_existing_pr_branch() {
     "implement prompt skips gh pr create when an existing PR was adopted"
 }
 
+# ============================================================================
+# Implement-side two-strike stuck marker (issue #34)
+# ============================================================================
+
+# The implement-side two-strike stuck marker renders from the label prefix,
+# mirroring the review phase's bounce marker.
+tc_render_stuck_marker_from_label_prefix() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "AFK-STUCK:" "stuck marker rendered from \${LABEL_PREFIX}"
+  assert_not_contains "$j" "LABEL_PREFIX" "no leftover \${LABEL_PREFIX} in the marker"
+}
+
+# Proof the marker derives from config, not a hardcode: a custom label prefix
+# produces a correspondingly custom stuck marker.
+tc_render_stuck_marker_tracks_custom_prefix() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config LABEL_PREFIX "ZZ"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "ZZ-STUCK:" "marker tracks custom \${LABEL_PREFIX}"
+  assert_not_contains "$j" "AFK-STUCK:" "default marker gone when prefix overridden"
+}
+
+# The implement prompt must give an exact counting command over issue comments
+# (not a vague "count the bounces" instruction), scoped to comments whose body
+# starts with the marker.
+tc_render_stuck_counting_command_is_exact() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "gh issue view <n> --json comments --jq" \
+    "implement prompt gives an exact gh counting command"
+  assert_contains "$j" 'startswith("AFK-STUCK:")' \
+    "counting command filters on the exact rendered marker"
+  assert_contains "$j" "| length" "counting command reduces to a count"
+}
+
+# The counting rule must explicitly exclude the PR-number comment, a
+# review-phase bounce-back comment, and a human comment -- only marked
+# comments may ever be counted, or the tick could over/under-count strikes.
+tc_render_stuck_counting_excludes_other_comment_kinds() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "Count only marked comments" \
+    "implement prompt states the count is restricted to marked comments"
+  assert_contains "$j" "PR-number comment" \
+    "counting rule calls out excluding the implement phase's own PR-number comment"
+  assert_contains "$j" "AFK-BOUNCE:" \
+    "counting rule calls out excluding review-phase bounce-back comments"
+  assert_contains "$j" "human comment" \
+    "counting rule calls out excluding human comments"
+}
+
+# With two or more prior markers, the prompt must direct: relabel to the
+# blocked label, leave an UNMARKED terminal comment, and end BLOCKED --
+# all before any implementation work starts (no reading source, no branching).
+tc_render_stuck_third_strike_blocks_before_any_work() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "Two or more prior markers already" \
+    "prompt names the third-strike condition"
+  assert_contains "$j" "AFK:blocked" \
+    "third strike relabels to the blocked label"
+  assert_contains "$j" "not another blocker, so do *not* prefix it with the marker" \
+    "third-strike hand-off comment is explicitly unmarked"
+  assert_contains "$j" "needs a human after repeated attempts" \
+    "third strike ends LOOP_STATUS: BLOCKED with a repeated-attempts reason"
+  assert_contains "$j" "without reading source, branching, or touching any files" \
+    "third-strike check happens before any implementation work starts"
+}
+
 # A missing template blocks the tick instead of dispatching a blank prompt.
 # Exercised by running a copy of loop.sh whose sibling prompts/ dir is absent
 # (rendering resolves the template relative to loop.sh's own directory).
