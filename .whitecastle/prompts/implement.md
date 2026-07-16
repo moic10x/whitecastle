@@ -79,9 +79,11 @@ and never open a PR you are not confident in.
    no TODO markers in what you commit.
 3. **Verify.** Before committing, run the project's verification exactly:
    `${VERIFY_CMDS}`
-   A green run matches the baseline `${VERIFY_BASELINE}`. If the suite is not
-   green and you cannot restore it, do not open a PR — hand the issue off exactly
-   as above (relabel `${LABEL_PREFIX}:implement` → `${LABEL_PREFIX}:blocked` and
+   A green run matches the baseline `${VERIFY_BASELINE}`. Capture the actual
+   output of this run — you must carry the tail of it into the PR body verbatim
+   as evidence, not paraphrase it from memory later. If the suite is not green
+   and you cannot restore it, do not open a PR — hand the issue off exactly as
+   above (relabel `${LABEL_PREFIX}:implement` → `${LABEL_PREFIX}:blocked` and
    comment the reason) and end with `LOOP_STATUS: BLOCKED — <reason>`.
 4. **Commit.** Make one commit. Start its message with `${LABEL_PREFIX}: `, then
    state what was done, which issue it closes, the key decisions, and the files
@@ -95,7 +97,17 @@ and never open a PR you are not confident in.
    and opening one anyway is exactly the competing-PR bug this check exists to
    prevent. Otherwise (a fresh branch with no existing PR), open one against
    the target repo's default branch. Put `Closes #<n>` in the body so merging
-   the PR closes the issue. Pass the title and body literally, for example:
+   the PR closes the issue.
+
+   The body must also include a `## Verification evidence` section: the exact
+   verify command(s) you ran — `${VERIFY_CMDS}` — and the tail of that run's
+   actual output from step 3, pasted verbatim, showing it matches the green
+   baseline `${VERIFY_BASELINE}`. Demand evidence, not assertions: the review
+   phase and the human who eventually merges must be able to see the real run
+   for themselves, not just your claim that it passed — a bare "tests pass"
+   sentence with no output attached is not evidence and is grounds for the
+   review phase to bounce the PR back before it reviews anything else. Pass
+   the title and body literally, for example:
    `gh pr create --title "$TITLE" --body "$BODY"`.
 3. Hand the issue to the review phase: relabel it from `${LABEL_PREFIX}:implement`
    to `${LABEL_PREFIX}:review`, then comment the PR number on the issue so the

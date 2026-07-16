@@ -38,6 +38,35 @@ Check the change out: `git fetch origin`, then `gh pr checkout <pr>`. Load it
 with `gh pr diff <pr>` and `git log origin/main..HEAD --oneline`, and read the
 issue the PR closes.
 
+## Verification evidence — checked first, before any other review step
+
+Demand evidence, not assertions: approving a PR on the strength of the agent's
+own claim that verification passed — with no actual output to check — is a
+catalogued failure mode (verifier theater). Before doing anything else below,
+read the PR body (`gh pr view <pr> --json body --jq .body`) and check its
+`## Verification evidence` section:
+
+- It must be present, and it must name the verify command(s) actually
+  run — `${VERIFY_CMDS}`.
+- It must carry the tail of that run's actual output, not a paraphrase or a
+  bare "tests pass" claim.
+- That output must be green against the configured verification: for a
+  literal-string baseline, the baseline `${VERIFY_BASELINE}` must appear
+  verbatim in the captured output; whatever form the configured verification
+  takes, the captured output must show that run's own reported success (for
+  example a matching baseline string, or a reported zero exit code) — never
+  just the agent's word for it.
+
+If the section is missing, is incomplete (no commands, or no captured output),
+or the captured output does not show a green run, that alone disqualifies the
+PR — do not review the diff at all. Treat it exactly as an inadequate change
+(see **Decide the outcome** below) and bounce it back, stating in the reason
+which of the three problems applies: missing evidence section, incomplete
+evidence section, or non-green output.
+
+Only once the evidence section passes this check do you proceed to review the
+change itself.
+
 ## Review process
 
 Improve clarity, consistency, and maintainability **without changing what the
