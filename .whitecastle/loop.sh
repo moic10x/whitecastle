@@ -381,6 +381,22 @@ run_phase() {
   fi
   agent_argv=("${WC_AGENT_ARGV[@]}")
 
+  # --- append the phase's optional pass-through extra args (issue #42) -------
+  # IMPLEMENT_AGENT_ARGS / REVIEW_AGENT_ARGS: a non-empty value is extra argv
+  # appended AFTER the table-built flags above (never replacing or reordering
+  # them — wc_agent stays the single owner of the base invocation shape). Config
+  # is plain sourced shell, so the value is one string: it word-splits on
+  # whitespace here (unquoted expansion, deliberately), so flag values containing
+  # spaces are unsupported. Empty/unset appends nothing, keeping today's argv
+  # byte-for-byte identical.
+  extra_args="$(agent_args_for "$phase")"
+  if [ -n "$extra_args" ]; then
+    set -f  # word-split only, never glob-expand the config string
+    # shellcheck disable=SC2206  # deliberate word-splitting of one config string
+    agent_argv+=($extra_args)
+    set +f
+  fi
+
   # --- run the agent in the phase's named sandbox ---------------------------
   # `sbx exec <sandbox> <agent> <agent argv>` is the non-interactive dispatch
   # shape (docs/cli-shapes.md in the White Castle source repo). `sbx run --name

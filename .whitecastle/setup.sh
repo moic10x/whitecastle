@@ -282,6 +282,8 @@ IMPLEMENT_AGENT="$IMPLEMENT_AGENT"
 REVIEW_AGENT="$REVIEW_AGENT"
 IMPLEMENT_MODEL="$IMPLEMENT_MODEL"
 REVIEW_MODEL="$REVIEW_MODEL"
+IMPLEMENT_AGENT_ARGS="$IMPLEMENT_AGENT_ARGS"
+REVIEW_AGENT_ARGS="$REVIEW_AGENT_ARGS"
 VERIFY_CMDS="$VERIFY_CMDS"
 EOF
 }
@@ -304,6 +306,8 @@ collect_config() {
   VERIFY_CMDS="$(ask "    verify commands" "${VERIFY_CMDS:-}")"
   IMPLEMENT_MODEL="${IMPLEMENT_MODEL:-}"
   REVIEW_MODEL="${REVIEW_MODEL:-}"
+  IMPLEMENT_AGENT_ARGS="${IMPLEMENT_AGENT_ARGS:-}"
+  REVIEW_AGENT_ARGS="${REVIEW_AGENT_ARGS:-}"
   write_config
   load_config
 }
@@ -682,6 +686,13 @@ doctor() {
       sbx exec "$sbx_name" sh -c "test -f $cred"
     doctor_check "$phase sandbox: gh auth in $sbx_name" \
       sbx exec "$sbx_name" gh auth status
+    # Configured extra agent argv (issue #42) is read-only info, not a pass/fail
+    # check: echo it whenever non-empty so a typo in IMPLEMENT_AGENT_ARGS /
+    # REVIEW_AGENT_ARGS is visible to the operator before the next tick.
+    extra_args="$(agent_args_for "$phase")"
+    if [ -n "$extra_args" ]; then
+      say "  note $phase extra agent args: $extra_args"
+    fi
   done
   say ""
 

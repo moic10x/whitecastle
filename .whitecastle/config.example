@@ -30,6 +30,19 @@ REVIEW_AGENT="codex"
 IMPLEMENT_MODEL=""
 REVIEW_MODEL=""
 
+# Optional per-phase pass-through knobs for tuning the agent CLI beyond the model
+# pin (e.g. reasoning effort, permission mode, approval policy). Leave empty for
+# no change to today's invocation. A non-empty value is extra argv appended to
+# that phase's agent invocation AFTER the flags the per-agent table builds (and
+# after the model flag, if IMPLEMENT_MODEL/REVIEW_MODEL is also set) — it never
+# replaces or reorders the base invocation shape. This is plain sourced shell, so
+# each value is exactly one string: it word-splits on whitespace, so a flag value
+# containing spaces is unsupported. A bad flag is not validated here — it
+# surfaces as an agent failure (non-zero exit or no verdict), ending the tick
+# BLOCKED from the transcript tail, same as any other agent failure.
+IMPLEMENT_AGENT_ARGS=""
+REVIEW_AGENT_ARGS=""
+
 # Verification the implement prompt tells the agent to run before committing.
 # Substituted into the prompt at render time.
 VERIFY_CMDS="python -m compileall -q src plugins tests && python -m pytest -q"

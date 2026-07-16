@@ -47,6 +47,8 @@ wc_load_config() {
   implement_model="${IMPLEMENT_MODEL:-}"
   review_model="${REVIEW_MODEL:-}"
   self_hosted="${SELF_HOSTED:-false}"
+  implement_agent_args="${IMPLEMENT_AGENT_ARGS:-}"
+  review_agent_args="${REVIEW_AGENT_ARGS:-}"
 
   # REPO_SLUG namespaces every shared resource (base clone, tick paths, locks,
   # sandboxes, logs, the launchd label). A blank slug must NOT collapse to a
@@ -136,6 +138,18 @@ wc_guard_text() {
     # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prose, not command substitution
     printf 'Never edit anything under `.whitecastle/`, and %s.' "$wgt_scope"
   fi
+}
+
+# agent_args_for <phase>  — the phase's raw IMPLEMENT_AGENT_ARGS/REVIEW_AGENT_ARGS
+# pass-through string (issue #42), unsplit. Empty when unset/blank, exactly like
+# model_for. The caller word-splits it (deliberately, per config: config is plain
+# sourced shell, so the value is one string and flag values containing spaces are
+# unsupported).
+agent_args_for() {
+  case "$1" in
+    implement) printf '%s' "$implement_agent_args" ;;
+    review) printf '%s' "$review_agent_args" ;;
+  esac
 }
 
 # --- owner/name from a clone URL, for `gh --repo` ----------------------------
