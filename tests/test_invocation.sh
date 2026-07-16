@@ -143,9 +143,10 @@ tc_render_implement_rework_adopts_existing_pr_branch() {
   j="$(wc_journal)"
   assert_contains "$j" 'gh pr list --search "Closes #' \
     "implement prompt checks for an existing open PR for the issue before branching"
-  assert_contains "$j" "adopt its branch instead of opening a competing PR" \
-    "implement prompt adopts the existing PR's branch rather than opening a new one"
-  assert_contains "$j" "cannot carry a second open PR" \
+  assert_contains "$j" "git switch <headRefName>" \
+    "implement prompt adopts the existing PR's branch via git switch <headRefName> instead of opening a new one"
+  # shellcheck disable=SC2016  # backtick is literal rendered-prompt text, not command substitution
+  assert_contains "$j" 'not run `gh pr create`' \
     "implement prompt skips gh pr create when an existing PR was adopted"
 }
 
