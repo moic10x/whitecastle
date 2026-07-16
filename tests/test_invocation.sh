@@ -196,6 +196,52 @@ tc_render_implement_rework_adopts_existing_pr_branch() {
     "implement prompt skips gh pr create when an existing PR was adopted"
 }
 
+# Regression (issue #35): #28 taught the tick to adopt an existing PR's branch,
+# but never told it WHAT to fix once there — a bounced-back issue's PR needs
+# the newest `${LABEL_PREFIX}-BOUNCE:` comment addressed, not a guess at what
+# the reviewer wanted. Without this, a resumed tick could push an unrelated
+# change to the adopted branch and relabel to review, wasting the resume. The
+# rendered implement prompt must instruct the agent to fetch and act on the
+# latest bounce-back comment before pushing to the adopted branch.
+tc_render_implement_resume_addresses_latest_bounce_comment() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" 'startswith("AFK-BOUNCE:")' \
+    "implement prompt filters issue comments for the bounce-back marker when resuming" &&
+  assert_contains "$j" '| last.body' \
+    "implement prompt takes the NEWEST bounce-back comment, not just any marked one" &&
+  assert_contains "$j" "Treat that comment as the task for this tick" \
+    "implement prompt directs the agent to address the bounce-back comment's content"
+}
+
+# The bounce-back lookup must derive from the configured label prefix, exactly
+# like the review phase's own marker (tc_render_bounce_marker_tracks_custom_prefix)
+# — proof this is not a hardcoded "AFK-BOUNCE:" string.
+tc_render_implement_resume_bounce_lookup_tracks_custom_prefix() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config LABEL_PREFIX "ZZ"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" 'startswith("ZZ-BOUNCE:")' \
+    "bounce-back lookup tracks custom \${LABEL_PREFIX}" &&
+  assert_not_contains "$j" 'startswith("AFK-BOUNCE:")' \
+    "default bounce marker string gone when prefix overridden"
+}
+
+# The fresh-issue path (#28's "Found none" branch) renders unchanged by #35:
+# no bounce-comment lookup and no mention of the resume-only marker string
+# leak into the always-present cut-a-fresh-branch instruction.
+tc_render_implement_fresh_path_unchanged() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "git switch -c afk/<issue-number>-<short-slug> origin/main" \
+    "fresh-issue path still cuts a new branch from origin/main exactly as before" &&
+  assert_contains "$j" "Found none" \
+    "fresh-issue branch still documented under its original Found none heading"
+}
+
 # A missing template blocks the tick instead of dispatching a blank prompt.
 # Exercised by running a copy of loop.sh whose sibling prompts/ dir is absent
 # (rendering resolves the template relative to loop.sh's own directory).

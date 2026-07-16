@@ -67,8 +67,12 @@ and never open a PR you are not confident in.
    keeping only a result whose `headRefName` matches `${BRANCH_PREFIX}/<n>-*`.
    - **Found one**: adopt its branch instead of opening a competing PR —
      `git switch <headRefName>` (creating a local branch tracking
-     `origin/<headRefName>` if you do not already have one) — and push your
-     fix there.
+     `origin/<headRefName>` if you do not already have one). Before changing
+     anything, find the newest bounce-back comment so you address what the
+     review phase actually flagged, not a guess:
+     `gh issue view <n> --json comments --jq '[.comments[] | select(.body | startswith("${LABEL_PREFIX}-BOUNCE:"))] | last.body'`.
+     Treat that comment as the task for this tick, and push your fix to the
+     same branch, updating the same PR.
    - **Found none**: cut a fresh branch from the latest default branch,
      exactly as before:
      `git switch -c ${BRANCH_PREFIX}/<issue-number>-<short-slug> origin/main`.
