@@ -555,8 +555,9 @@ tc_render_guard_explicit_false_is_default() {
 
 # SELF_HOSTED=true: both rendered prompts put payload edits in scope, still
 # require green verification before commit, and still forbid editing the
-# installed config file — with each phase's own scope clause preserved and the
-# default guard sentence gone.
+# installed config file — with each phase's own scope clause preserved, each
+# phase's own "in scope for this <noun>" fragment matching its noun (issue vs
+# PR), and the default guard sentence gone.
 tc_render_guard_self_hosted_puts_payload_in_scope() {
   prime_dispatch implement "LOOP_STATUS: DONE"
   wc_set_config SELF_HOSTED "true"
@@ -572,6 +573,10 @@ tc_render_guard_self_hosted_puts_payload_in_scope() {
     "self-hosting guard still forbids editing the installed config"
   assert_contains "$j" "is still never edited" \
     "self-hosting guard states the installed config is never edited"
+  assert_contains "$j" "in scope for this issue." \
+    "implement's self-hosted guard says 'issue', not a fixed noun leaked from another phase"
+  assert_contains "$j" "in scope for this PR." \
+    "review's self-hosted guard says 'PR', not implement's 'issue' noun"
   assert_contains "$j" "never touch files outside the scope of the one issue you pick." \
     "implement's scope clause survives in self-hosted mode"
   assert_contains "$j" "confine every change to the one PR you pick." \

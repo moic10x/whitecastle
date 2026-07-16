@@ -117,18 +117,21 @@ model_for() {
 # — the live loop's own configuration — remains off-limits either way.
 #
 # The trailing scope clause (one issue vs one PR) differs per phase in both
-# modes, so it is parameterized rather than duplicated.
+# modes, so it is parameterized rather than duplicated — as is the "in scope
+# for this <noun>" fragment in the self-hosted guard, which must say "issue"
+# for implement and "PR" for review rather than hard-coding implement's noun
+# into the sentence review's rendered prompt also uses.
 wc_guard_text() {
   wgt_phase="$1"
   case "$wgt_phase" in
-    implement) wgt_scope='never touch files outside the scope of the one issue you pick' ;;
-    review) wgt_scope='confine every change to the one PR you pick' ;;
-    *) wgt_scope='' ;;
+    implement) wgt_scope='never touch files outside the scope of the one issue you pick'; wgt_noun='issue' ;;
+    review) wgt_scope='confine every change to the one PR you pick'; wgt_noun='PR' ;;
+    *) wgt_scope=''; wgt_noun='change' ;;
   esac
   if [ "${self_hosted:-false}" = "true" ]; then
     # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prose, not command substitution
-    printf 'This is White Castle'\''s own source repo: the `.whitecastle/` payload is the product itself, so payload edits are in scope for this issue. Every change must still keep verification green before you commit, and the installed `.whitecastle/config` file — this live loop'\''s own configuration — is still never edited. Still %s.' \
-      "$wgt_scope"
+    printf 'This is White Castle'\''s own source repo: the `.whitecastle/` payload is the product itself, so payload edits are in scope for this %s. Every change must still keep verification green before you commit, and the installed `.whitecastle/config` file — this live loop'\''s own configuration — is still never edited. Still %s.' \
+      "$wgt_noun" "$wgt_scope"
   else
     # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prose, not command substitution
     printf 'Never edit anything under `.whitecastle/`, and %s.' "$wgt_scope"
