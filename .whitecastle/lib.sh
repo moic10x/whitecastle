@@ -46,6 +46,8 @@ wc_load_config() {
   review_agent="${REVIEW_AGENT:-codex}"
   implement_model="${IMPLEMENT_MODEL:-}"
   review_model="${REVIEW_MODEL:-}"
+  implement_agent_args="${IMPLEMENT_AGENT_ARGS:-}"
+  review_agent_args="${REVIEW_AGENT_ARGS:-}"
 
   # REPO_SLUG namespaces every shared resource (base clone, tick paths, locks,
   # sandboxes, logs, the launchd label). A blank slug must NOT collapse to a
@@ -96,6 +98,18 @@ model_for() {
   case "$1" in
     implement) printf '%s' "$implement_model" ;;
     review) printf '%s' "$review_model" ;;
+  esac
+}
+
+# agent_args_for <phase>  — the phase's raw IMPLEMENT_AGENT_ARGS/REVIEW_AGENT_ARGS
+# pass-through string (issue #42), unsplit. Empty when unset/blank, exactly like
+# model_for. The caller word-splits it (deliberately, per config: config is plain
+# sourced shell, so the value is one string and flag values containing spaces are
+# unsupported).
+agent_args_for() {
+  case "$1" in
+    implement) printf '%s' "$implement_agent_args" ;;
+    review) printf '%s' "$review_agent_args" ;;
   esac
 }
 

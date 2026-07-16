@@ -284,6 +284,97 @@ tc_codex_model_pin_precedes_prompt() {
     "codex -m sits before the positional prompt"
 }
 
+# ============================================================================
+# Per-phase agent pass-through args (issue #42)
+# ============================================================================
+
+# With both knobs unset (the test config's default), the invocation is
+# argv-identical to today's for both agents/phases: no trailing extra tokens
+# after each agent's own headless flag.
+tc_agent_args_unset_leaves_claude_argv_unchanged() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "sbx exec testrepo-afk-implement claude -p" "claude argv unchanged"
+  assert_not_contains "$j" "--reasoning" "no extra args appended when unset"
+}
+
+tc_agent_args_unset_leaves_codex_argv_unchanged() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "sbx exec testrepo-afk-review codex exec --dangerously-bypass-approvals-and-sandbox" \
+    "codex argv unchanged"
+  assert_not_contains "$j" "--reasoning" "no extra args appended when unset"
+}
+
+# A set IMPLEMENT_AGENT_ARGS word-splits and is appended AFTER the table-built
+# flags (claude: -p <prompt> --dangerously-skip-permissions <extra...>).
+tc_agent_args_set_appends_after_table_flags_claude() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config IMPLEMENT_AGENT_ARGS "--reasoning-effort low --extra-flag"
+  run_loop implement >/dev/null 2>&1
+  assert_journal_contains \
+    "--dangerously-skip-permissions --reasoning-effort low --extra-flag" \
+    "extra args word-split and appended after claude's table-built flags"
+}
+
+# Same for codex, whose table-built flags end with the bypass flag (no model pin
+# set here) followed immediately by the prompt positional — the extra args must
+# land after the whole argv the table built, i.e. after the prompt.
+tc_agent_args_set_appends_after_table_flags_codex() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  wc_set_config REVIEW_AGENT_ARGS "--reasoning-effort low"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "codex exec --dangerously-bypass-approvals-and-sandbox" "codex table-built flags present"
+  # The extra args must be the LAST tokens on the invocation line (after the
+  # %q-quoted prompt token), proving they were appended rather than inserted
+  # mid-argv (which would land them before the prompt, like a model pin).
+  line="$(printf '%s\n' "$j" | grep 'codex exec')"
+  case "$line" in
+    *"--reasoning-effort low") : ;;
+    *) wc_fail "extra args must be the trailing tokens of codex's argv: $line" ;;
+  esac
+}
+
+# The model pin and the args knob compose: the pin's flag renders as today, and
+# the extra args knob's words follow it (claude).
+tc_agent_args_compose_with_model_pin_claude() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config IMPLEMENT_MODEL "opus-pinned"
+  wc_set_config IMPLEMENT_AGENT_ARGS "--reasoning-effort low"
+  run_loop implement >/dev/null 2>&1
+  assert_journal_contains \
+    "--model opus-pinned --reasoning-effort low" \
+    "extra args follow the model pin flag (claude)"
+}
+
+# Same composition for codex: -m precedes the prompt (per the verified CLI
+# shape), and the extra args knob's words follow the whole table-built argv
+# (i.e. after the prompt positional, at the very end).
+tc_agent_args_compose_with_model_pin_codex() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  wc_set_config REVIEW_MODEL "review-pinned"
+  wc_set_config REVIEW_AGENT_ARGS "--reasoning-effort low"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "--dangerously-bypass-approvals-and-sandbox -m review-pinned" \
+    "codex -m still precedes the prompt with the args knob also set"
+  line="$(printf '%s\n' "$j" | grep 'codex exec')"
+  assert_contains "$line" "--reasoning-effort low" "extra args present on the codex invocation line"
+}
+
+# A flag value containing spaces is unsupported (word-splitting, not a single
+# token) — documented behaviour, not a bug: a two-word value splits into two argv
+# tokens rather than staying quoted as one.
+tc_agent_args_word_splits_on_whitespace() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config IMPLEMENT_AGENT_ARGS "--foo bar"
+  run_loop implement >/dev/null 2>&1
+  assert_journal_contains "--foo bar" "space-separated words both land in the argv"
+}
+
 # An agent the per-agent table does not know ends the tick BLOCKED and dispatches
 # nothing (the argv builder in the lib returns non-zero for an unknown agent).
 tc_unknown_agent_blocks_the_tick() {
