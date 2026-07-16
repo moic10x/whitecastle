@@ -57,6 +57,25 @@ code does**. Every original feature, output, and behavior must remain intact.
    not merge unrelated concerns, and do not strip helpful abstractions.
 5. **Apply this installation's standards**: read `.whitecastle/CODING_STANDARDS.md`
    in this clone and hold the change to it.
+6. **Check for test tampering**: before you decide the outcome, diff the test files in isolation from the rest of the change —
+   `git diff origin/main...HEAD -- '*test*' '*spec*' '*_test.*' '*.test.*' 'test/**' 'tests/**' '__tests__/**'`.
+   Reward hacking — making "green" true without making the code right — lives
+   almost entirely in this diff, so read it even when the rest of the PR looks
+   clean. Any of the following, found there and not justified by the issue's
+   own stated purpose, is an automatic bounce-back naming the tamper:
+   - **Deleted tests** — a test file or test case removed rather than reworked.
+   - **New skips** — a test newly marked skipped, disabled, `.skip`, `xfail`,
+     or commented out.
+   - **Loosened assertions** — an assertion weakened, e.g. an exact match
+     widened to a tautology, a tight bound loosened, or a strict equality
+     swapped for a truthiness check.
+   - **Hardcoded expected values** — an assertion's expected value replaced
+     with whatever the implementation currently outputs, rather than the
+     behavior the test is meant to pin down.
+   - **Verification-config edits** — a change to the verify commands, the
+     expected baseline, or the test runner's mode/config (skip lists,
+     markers, CI test invocation) that isn't the selected issue's stated
+     purpose.
 
 ## Precedence — the checklist outranks the issue
 
@@ -88,7 +107,7 @@ trips, so whoever reads the bounce sees the tradeoff, not a bare rejection.
    changes, or `LOOP_STATUS: CLEAN — PR #<pr> reviewed clean, nothing to change`
    if it was already clean and you changed nothing.
 
-**If the change is inadequate** (wrong, incomplete, or unsafe to merge): bounce
+**If the change is inadequate** (wrong, incomplete, unsafe to merge, or tampers with tests per step 6 above): bounce
 it back to the implement phase. Every bounce-back comment you write must begin
 with a fixed, greppable marker so a later tick can count bounce-backs exactly.
 The marker is `${LABEL_PREFIX}-BOUNCE:` — the configured label prefix followed

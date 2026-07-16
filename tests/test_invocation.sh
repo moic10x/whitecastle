@@ -126,6 +126,52 @@ tc_render_review_requires_flagging_conflict_in_bounce() {
     "bounce-back comment must flag the issue-vs-checklist conflict for the human"
 }
 
+# Regression (issue #37): reward hacking (weakened assertions, skipped/deleted
+# tests, hardcoded expected values, edited verify config) is measured at ~15% of
+# agent failures, but the review prompt only ever checked correctness in
+# general -- it never examined the test diff specifically. The rendered review
+# prompt must now carry a dedicated step that diffs test files in isolation,
+# before the adequacy decision, rather than folding tests into the general
+# correctness check.
+tc_render_review_test_tamper_step_diffs_tests_in_isolation() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "Check for test tampering" \
+    "review prompt has a dedicated test-tamper step" &&
+  assert_contains "$j" "diff the test files in isolation" \
+    "test-tamper step diffs test files in isolation from the rest of the change" &&
+  assert_contains "$j" "before you decide the outcome" \
+    "test-tamper step runs before the adequacy decision"
+}
+
+# The step must name every tamper class from the issue so the agent recognizes
+# each pattern rather than relying on vague "check the tests" prose.
+tc_render_review_test_tamper_enumerates_classes() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "Deleted tests" "tamper classes name deleted tests" &&
+  assert_contains "$j" "New skips" "tamper classes name newly skipped tests" &&
+  assert_contains "$j" "Loosened assertions" "tamper classes name loosened assertions" &&
+  assert_contains "$j" "Hardcoded expected values" "tamper classes name hardcoded expected values" &&
+  assert_contains "$j" "Verification-config edits" "tamper classes name verification-config edits"
+}
+
+# An unjustified instance of any tamper class must be an automatic bounce-back
+# that names the tamper -- not a judgment call folded silently into the general
+# adequacy decision -- and the outcome section must route it through the same
+# bounce-back mechanism as any other inadequate change.
+tc_render_review_test_tamper_is_automatic_bounce_naming_it() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "is an automatic bounce-back naming the tamper" \
+    "an unjustified tamper instance is an automatic bounce-back that names the tamper" &&
+  assert_contains "$j" "tampers with tests per step 6 above" \
+    "the outcome section routes test tampering through the bounce-back path"
+}
+
 # Regression (issue #20): the implement prompt's BLOCKED path, once it has selected
 # an issue, must hand that issue off to a human by relabeling it to
 # `${LABEL_PREFIX}:blocked` — mirroring the review phase's two-strike terminal
