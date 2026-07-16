@@ -34,13 +34,22 @@ Pick the **oldest** issue in the queue — the lowest number labeled
 (`gh issue view <n>`), pull in any parent spec it references, and read the
 relevant source and tests before writing code.
 
-If the issue depends on another open issue, or you cannot make real progress
-(missing context, an external dependency, or tests you cannot get to green),
-hand it off to a human instead of leaving it to re-block every tick. Like the
-review phase's terminal hand-off, relabel the issue from
-`${LABEL_PREFIX}:implement` to `${LABEL_PREFIX}:blocked` and comment exactly what
-a human must fix, then end with `LOOP_STATUS: BLOCKED — <what a human must fix>`.
-Relabeling empties the queue so the next tick does not re-pick and re-block it —
+If the issue's body or comments — including a prior tick's own block
+comment — claim a dependency on another issue, treat that claim as
+historical, not authoritative: it reflects the dependency's state at the
+time it was written, not now. Before declaring a dependency block, verify
+the dependency's CURRENT state yourself —
+`gh issue view <dep-n> --json state --jq .state` — and only treat it as a
+blocking dependency if that live check shows it is still genuinely open;
+if it now reads `CLOSED`, proceed with the issue instead of re-blocking
+it. If, after that check, the issue still depends on a genuinely
+open issue, or you cannot make real progress for another reason (missing
+context, an external dependency, or tests you cannot get to green), hand it
+off to a human instead of leaving it to re-block every tick. Like the review
+phase's terminal hand-off, relabel the issue from `${LABEL_PREFIX}:implement`
+to `${LABEL_PREFIX}:blocked` and comment exactly what a human must fix, then
+end with `LOOP_STATUS: BLOCKED — <what a human must fix>`. Relabeling empties
+the queue so the next tick does not re-pick and re-block it —
 `gh issue edit <n> --remove-label "${LABEL_PREFIX}:implement" --add-label "${LABEL_PREFIX}:blocked"`
 then `gh issue comment <n> --body "$REASON"`. Never guess past missing context,
 and never open a PR you are not confident in.

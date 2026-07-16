@@ -125,6 +125,25 @@ tc_render_implement_blocked_label_tracks_custom_prefix() {
   assert_contains "$j" "ZZ:blocked" "blocked hand-off label tracks custom \${LABEL_PREFIX}"
 }
 
+# Regression (issue #26): QA run 2 (pong-game) caught the implement tick
+# declaring `LOOP_STATUS: BLOCKED — issue #8 depends on open issue #7` by
+# echoing a *previous* tick's own block comment on #8, with no fresh
+# `gh issue view 7` state check — #7 had since merged and closed. The rendered
+# implement prompt must instruct the agent to verify a claimed dependency's
+# CURRENT state itself before declaring a block, and to treat any prior block
+# comment (its own or an earlier tick's) as a historical snapshot rather than
+# live truth. The pre-fix prompt names neither the live state-check command
+# nor this staleness warning.
+tc_render_implement_verifies_live_dependency_state() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "gh issue view <dep-n> --json state" \
+    "implement prompt requires a live dependency-state check before blocking"
+  assert_contains "$j" "historical, not authoritative" \
+    "implement prompt warns that prior block comments are historical, not authoritative"
+}
+
 # A missing template blocks the tick instead of dispatching a blank prompt.
 # Exercised by running a copy of loop.sh whose sibling prompts/ dir is absent
 # (rendering resolves the template relative to loop.sh's own directory).
