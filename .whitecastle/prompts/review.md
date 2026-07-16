@@ -76,7 +76,7 @@ trips, so whoever reads the bounce sees the tradeoff, not a bare rejection.
 
 1. If you made refinements, run the project's verification before pushing:
    `${VERIFY_CMDS}`
-   A green run matches the baseline `${VERIFY_BASELINE}`. If a refinement breaks
+   A green run exits zero with no failing tests. If a refinement breaks
    the suite and you cannot restore green, revert your edits entirely rather
    than pushing a red branch.
 2. Commit any refinements (start the message with `${LABEL_PREFIX}: `) and

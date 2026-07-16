@@ -11,7 +11,7 @@
 #      front, having changed nothing.
 #   2. Config: if `.whitecastle/config` is missing it is created from
 #      config.example, then the required values (repo URL, label/branch prefixes,
-#      per-phase agents, verify commands/baseline) are collected and validated.
+#      per-phase agents, verify commands) are collected and validated.
 #      Any required value left blank stops the wizard before any state is built,
 #      and the config exists before the clock (whose WC_CONFIG points at it) is
 #      installed.
@@ -242,7 +242,7 @@ check_prereqs() {
 # (wizard) and doctor_config (doctor) so the list never drifts between them.
 # (REPO_SLUG is intentionally not required: wc_load_config defaults it to the repo
 # basename derived from REPO_URL, so a blank slug still yields a per-repo namespace.)
-WC_REQUIRED_KEYS="REPO_URL LABEL_PREFIX BRANCH_PREFIX IMPLEMENT_AGENT REVIEW_AGENT VERIFY_CMDS VERIFY_BASELINE"
+WC_REQUIRED_KEYS="REPO_URL LABEL_PREFIX BRANCH_PREFIX IMPLEMENT_AGENT REVIEW_AGENT VERIFY_CMDS"
 
 # Echo the required keys whose value is empty/unset — each name preceded by a
 # space, so the result reads as "$WC_CONFIG missing:$list" — or nothing when all
@@ -283,7 +283,6 @@ REVIEW_AGENT="$REVIEW_AGENT"
 IMPLEMENT_MODEL="$IMPLEMENT_MODEL"
 REVIEW_MODEL="$REVIEW_MODEL"
 VERIFY_CMDS="$VERIFY_CMDS"
-VERIFY_BASELINE="$VERIFY_BASELINE"
 EOF
 }
 
@@ -303,7 +302,6 @@ collect_config() {
   IMPLEMENT_AGENT="$(ask "    implement agent (claude|codex)" "${IMPLEMENT_AGENT:-}")"
   REVIEW_AGENT="$(ask "    review agent (claude|codex)" "${REVIEW_AGENT:-}")"
   VERIFY_CMDS="$(ask "    verify commands" "${VERIFY_CMDS:-}")"
-  VERIFY_BASELINE="$(ask "    verify baseline" "${VERIFY_BASELINE:-}")"
   IMPLEMENT_MODEL="${IMPLEMENT_MODEL:-}"
   REVIEW_MODEL="${REVIEW_MODEL:-}"
   write_config

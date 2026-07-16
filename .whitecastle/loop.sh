@@ -62,7 +62,7 @@ wc_load_config
 # else — including literal shell examples like `--body "$BODY"` in prompt prose —
 # survives untouched. Single-quoted on purpose (envsubst, not the shell, reads it).
 # shellcheck disable=SC2016
-WC_RENDER_WHITELIST='${REPO_SLUG} ${LABEL_PREFIX} ${BRANCH_PREFIX} ${REPO_URL} ${VERIFY_CMDS} ${VERIFY_BASELINE}'
+WC_RENDER_WHITELIST='${REPO_SLUG} ${LABEL_PREFIX} ${BRANCH_PREFIX} ${REPO_URL} ${VERIFY_CMDS}'
 
 # Locks older than this many minutes are treated as crash debris and cleared.
 STALE_LOCK_MINUTES=180
@@ -76,8 +76,7 @@ if [ "$WC_CONFIG_OK" -eq 1 ]; then
   BRANCH_PREFIX="$branch_prefix"
   REPO_URL="$repo_url"
   VERIFY_CMDS="${VERIFY_CMDS:-}"
-  VERIFY_BASELINE="${VERIFY_BASELINE:-}"
-  export REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL VERIFY_CMDS VERIFY_BASELINE
+  export REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL VERIFY_CMDS
 fi
 
 # --- helpers -----------------------------------------------------------------

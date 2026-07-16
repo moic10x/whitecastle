@@ -453,7 +453,6 @@ REVIEW_AGENT="codex"
 IMPLEMENT_MODEL=""
 REVIEW_MODEL=""
 VERIFY_CMDS="run-the-verify-suite"
-VERIFY_BASELINE="308 passed"
 # SENTINEL-FROM-EXAMPLE
 EOF
   printf '%s' "$setup"
@@ -541,7 +540,7 @@ tc_doctor_flags_missing_config() {
 tc_doctor_flags_blank_required_config_value() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
-  wc_set_config VERIFY_BASELINE ""
+  wc_set_config VERIFY_CMDS ""
   mkdir -p "$HOME/loops"
   git clone -q "$url" "$(base_clone)"
   setup="$(wc_install_payload)"
@@ -550,7 +549,7 @@ tc_doctor_flags_blank_required_config_value() {
   rc=$?
   set -e
   [ "$rc" -ne 0 ] || wc_fail "doctor must fail on a blank required config value"
-  assert_contains "$out" "VERIFY_BASELINE" "names the blank value"
+  assert_contains "$out" "VERIFY_CMDS" "names the blank value"
 }
 
 # --- slug collision guard: wizard refuses a colliding base clone (issue #11) --

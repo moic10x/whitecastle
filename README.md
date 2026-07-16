@@ -134,7 +134,6 @@ tick (or `UNKNOWN`), so cost and prompt bloat stay visible.
 | `IMPLEMENT_AGENT` / `REVIEW_AGENT` | Which agent CLI each phase runs: `claude` or `codex` |
 | `IMPLEMENT_MODEL` / `REVIEW_MODEL` | Optional per-phase model pins (empty = agent default) |
 | `VERIFY_CMDS` | Verification the implement agent must run before committing |
-| `VERIFY_BASELINE` | The expected green output of those commands |
 
 ## Repo map
 
