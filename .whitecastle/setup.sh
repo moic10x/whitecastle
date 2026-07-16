@@ -146,8 +146,39 @@ sbx_registry_auth_ok() {
     | grep -qiE "$auth_problem_words"
 }
 
+# sbx_sandbox_exists <name>  — true when <name> already appears as a whole
+# whitespace-delimited field in `sbx ls` output. Shared by two callers that both
+# need the same reuse-vs-create disambiguation: create_sandbox (issue #22 — is
+# THIS phase's sandbox already there, so the create should be skipped?) and
+# check_prereqs (issue #25 — are BOTH phase sandboxes already there, so no `sbx
+# create` — and thus no registry pull — will be attempted this run at all?).
+# Matches whole fields, not substrings, so a prefix collision (e.g. a stray
+# "${name}-old") is never misread as this sandbox existing. Field-splitting
+# stays agnostic to `sbx ls`'s column layout, and the `|| true` means pipefail
+# can't be tripped by `sbx ls` closing early.
+sbx_sandbox_exists() {
+  sse_name="$1"
+  sse_list="$(sbx ls 2>/dev/null || true)"
+  while read -ra sse_fields; do
+    # `${...[@]:-}` guards the empty-array case: under `set -u`, bash 3.2 (the
+    # macOS system bash) errors on `"${arr[@]}"` when arr is empty, which is the
+    # common fresh-install path where `sbx ls` lists nothing.
+    for sse_field in "${sse_fields[@]:-}"; do
+      [ "$sse_field" = "$sse_name" ] && return 0
+    done
+  done <<<"$sse_list"
+  return 1
+}
+
 check_prereqs() {
   ok=1
+  # Needed below to scope the registry-auth probe (issue #25): sandbox_for
+  # requires repo_slug/branch_prefix. Safe to call this early — load_config
+  # tolerates a missing/unwritten config (the fresh-install case, where no
+  # sandbox could possibly exist yet, so the scoping below is a no-op and the
+  # probe runs as it always did) and is safe to call more than once;
+  # ensure_config reloads it for real once the config is created/collected.
+  load_config
   # Gate on sbx's OWN daemon, never a host Docker daemon. sbx (Docker Sandboxes)
   # runs a self-contained daemon and does not require Docker Desktop — on macOS
   # each sandbox is a microVM on Apple's Virtualization.framework — so `docker
@@ -164,8 +195,18 @@ check_prereqs() {
   else
     say "  ok   sbx daemon ready"
     # Daemon-ready is not the same as create-ready: probe registry auth so a pull
-    # the keychain can't satisfy fails HERE, up front, not opaquely at sbx create.
-    if sbx_registry_auth_ok; then
+    # the keychain can't satisfy fails HERE, up front, not opaquely at sbx create
+    # — but ONLY when a create can actually happen (issue #25). When both phase
+    # sandboxes already exist, create_sandbox will take its reuse path for each
+    # and never call `sbx create`, so no registry pull will ever be attempted:
+    # gating the ENTIRE wizard (config/labels/clock re-runs included) on a probe
+    # for a pull that will never happen turns a working, already-provisioned
+    # install into a permanent brick from any non-desktop context. Scope the
+    # probe with the same `sbx ls` reuse check create_sandbox uses: skip it,
+    # without failing, once both are confirmed already there.
+    if sbx_sandbox_exists "$(sandbox_for implement)" && sbx_sandbox_exists "$(sandbox_for review)"; then
+      say "  ok   sbx registry auth (skipped: both loop sandboxes already exist, no create needed)"
+    elif sbx_registry_auth_ok; then
       say "  ok   sbx registry auth ready"
     else
       warn "  FAIL sbx registry auth — 'sbx create' cannot pull docker/sandbox-templates:* (on macOS registry auth uses the keychain credential helper, which needs a logged-in desktop session, not SSH/headless). Diagnose with: sbx diagnose"
@@ -332,25 +373,8 @@ create_sandbox() {
 
   # Disambiguate "already exists" from a real create failure (issue #22). A
   # pre-existing sandbox of this name is a clean reuse, so ask `sbx ls` FIRST —
-  # that is the only benign non-create path. Match the name as a whole
-  # whitespace-delimited field, not a substring: a prefix collision (e.g. a
-  # stray `${sbx_name}-old`) must NOT read as reuse and silently skip the create.
-  # Field-splitting also stays agnostic to `sbx ls`'s column layout, and the
-  # `|| true` means pipefail can't be tripped by `sbx ls` closing early.
-  sbx_list="$(sbx ls 2>/dev/null || true)"
-  sbx_exists=0
-  while read -ra sbx_fields; do
-    # `${...[@]:-}` guards the empty-array case: under `set -u`, bash 3.2 (the
-    # macOS system bash) errors on `"${arr[@]}"` when arr is empty, which is the
-    # common fresh-install path where `sbx ls` lists nothing.
-    for sbx_field in "${sbx_fields[@]:-}"; do
-      if [ "$sbx_field" = "$sbx_name" ]; then
-        sbx_exists=1
-        break 2
-      fi
-    done
-  done <<<"$sbx_list"
-  if [ "$sbx_exists" -eq 1 ]; then
+  # that is the only benign non-create path (sbx_sandbox_exists above).
+  if sbx_sandbox_exists "$sbx_name"; then
     say "    exists (reusing)"
     return 0
   fi

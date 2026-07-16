@@ -34,23 +34,46 @@ Pick the **oldest** issue in the queue — the lowest number labeled
 (`gh issue view <n>`), pull in any parent spec it references, and read the
 relevant source and tests before writing code.
 
-If the issue depends on another open issue, or you cannot make real progress
-(missing context, an external dependency, or tests you cannot get to green),
-hand it off to a human instead of leaving it to re-block every tick. Like the
-review phase's terminal hand-off, relabel the issue from
-`${LABEL_PREFIX}:implement` to `${LABEL_PREFIX}:blocked` and comment exactly what
-a human must fix, then end with `LOOP_STATUS: BLOCKED — <what a human must fix>`.
-Relabeling empties the queue so the next tick does not re-pick and re-block it —
+If the issue's body or comments — including a prior tick's own block
+comment — claim a dependency on another issue, treat that claim as
+historical, not authoritative: it reflects the dependency's state at the
+time it was written, not now. Before declaring a dependency block, verify
+the dependency's CURRENT state yourself —
+`gh issue view <dep-n> --json state --jq .state` — and only treat it as a
+blocking dependency if that live check shows it is still genuinely open;
+if it now reads `CLOSED`, proceed with the issue instead of re-blocking
+it. If, after that check, the issue still depends on a genuinely
+open issue, or you cannot make real progress for another reason (missing
+context, an external dependency, or tests you cannot get to green), hand it
+off to a human instead of leaving it to re-block every tick. Like the review
+phase's terminal hand-off, relabel the issue from `${LABEL_PREFIX}:implement`
+to `${LABEL_PREFIX}:blocked` and comment exactly what a human must fix, then
+end with `LOOP_STATUS: BLOCKED — <what a human must fix>`. Relabeling empties
+the queue so the next tick does not re-pick and re-block it —
 `gh issue edit <n> --remove-label "${LABEL_PREFIX}:implement" --add-label "${LABEL_PREFIX}:blocked"`
 then `gh issue comment <n> --body "$REASON"`. Never guess past missing context,
 and never open a PR you are not confident in.
 
 ## Do the work
 
-1. **Branch.** `git fetch origin`, then cut this tick's branch from the latest
-   default branch:
-   `git switch -c ${BRANCH_PREFIX}/<issue-number>-<short-slug> origin/main`.
-   Never work on the default branch and never reuse another tick's branch.
+1. **Branch.** `git fetch origin`. This issue may already have an open PR from
+   an earlier tick — most commonly a bounced-back issue (relabeled from
+   `${LABEL_PREFIX}:review` back to `${LABEL_PREFIX}:implement`), whose PR
+   stays open and whose branch a memoryless tick has no other way to know
+   about. Check first, using the same rule the review phase uses to find a
+   PR: the open PR on a `${BRANCH_PREFIX}/<issue-number>-*` branch whose body
+   says `Closes #<n>` —
+   `gh pr list --search "Closes #<n>" --state open --json number,headRefName`,
+   keeping only a result whose `headRefName` matches `${BRANCH_PREFIX}/<n>-*`.
+   - **Found one**: adopt its branch instead of opening a competing PR —
+     `git switch <headRefName>` (creating a local branch tracking
+     `origin/<headRefName>` if you do not already have one) — and push your
+     fix there.
+   - **Found none**: cut a fresh branch from the latest default branch,
+     exactly as before:
+     `git switch -c ${BRANCH_PREFIX}/<issue-number>-<short-slug> origin/main`.
+   Never work on the default branch, and never cut a fresh branch when this
+   issue already has one open.
 2. **Implement.** Make the smallest change that fully satisfies the issue. Add
    or update tests for the behavior you change. Leave no commented-out code and
    no TODO markers in what you commit.
@@ -67,9 +90,13 @@ and never open a PR you are not confident in.
 ## Publish and hand off
 
 1. Push the branch: `git push -u origin HEAD`.
-2. Open a PR against the target repo's default branch. Put `Closes #<n>` in the
-   body so merging the PR closes the issue. Pass the title and body literally,
-   for example: `gh pr create --title "$TITLE" --body "$BODY"`.
+2. If step 1 adopted an existing open PR, that push already updates it — do
+   not run `gh pr create`: the same head branch cannot carry a second open PR,
+   and opening one anyway is exactly the competing-PR bug this check exists to
+   prevent. Otherwise (a fresh branch with no existing PR), open one against
+   the target repo's default branch. Put `Closes #<n>` in the body so merging
+   the PR closes the issue. Pass the title and body literally, for example:
+   `gh pr create --title "$TITLE" --body "$BODY"`.
 3. Hand the issue to the review phase: relabel it from `${LABEL_PREFIX}:implement`
    to `${LABEL_PREFIX}:review`, then comment the PR number on the issue so the
    reviewer can find it — for example:

@@ -29,6 +29,10 @@
 #      from the agent transcript tail and record its final context-window token
 #      count (best-effort, per-CLI) as a greppable `LOOP_TOKENS:` line; an
 #      unparseable/absent count is `UNKNOWN` and never affects status or exit.
+#      A BLOCKED outcome gets one more check (issue #27): if the presumed
+#      issue still carries the phase label — the prompt's relabel-to-blocked
+#      hand-off did not run — a warning is logged and folded into the tail
+#      LOOP_STATUS detail, best-effort and never fatal to the tick.
 #
 # Every tick ends by writing exactly one greppable `LOOP_STATUS:` line as the
 # tail of its per-tick log. The operator and clock only ever read that line.
@@ -144,6 +148,45 @@ extract_tokens() {
   et_tok="$(wc_agent "$et_agent" tokens "$et_file" 2>/dev/null)"
   set -e
   if [ -n "$et_tok" ]; then printf '%s' "$et_tok"; else printf 'UNKNOWN'; fi
+}
+
+# Best-effort post-BLOCKED check (issue #27): both prompts' terminal hand-off
+# (implement's dependency/verification block, review's two-strike bounce)
+# requires relabeling the picked issue off "$label_prefix:$phase" onto
+# "$label_prefix:blocked" before ending BLOCKED — prompt prose alone, which QA
+# caught the agent skipping in live use (issue #20's exact failure mode
+# recurring, because nothing on the engine side ever verified it). A BLOCKED
+# tick whose presumed issue — the lowest-numbered, oldest pick per the prompts'
+# own selection rule — still carries the phase label gets surfaced: either the
+# hand-off was skipped (the #27 failure) or the tick blocked before selecting
+# an issue at all (crash, unparseable status, dirty tree). The warning names
+# both causes; either way the issue is still queued for the next trigger.
+# Prints one warning line on stdout when that is true (nothing otherwise); the
+# caller folds it into the log and the tail LOOP_STATUS detail, the one line
+# the operator/clock actually reads. A direct `gh api` label fetch for the
+# single presumed issue, deliberately distinct from the gate's `gh issue list`.
+# Never fails the tick: a query failure just skips the check, same best-effort
+# contract as extract_tokens.
+check_relabel_on_block() {
+  crob_phase="$1"
+  crob_label_prefix="$2"
+  crob_queue="$3"
+  crob_nwo="$4"
+  crob_log="$5"
+  set +e
+  crob_issue="$(printf '%s\n' "$crob_queue" | sort -n | head -n 1)"
+  set -e
+  if [ -z "$crob_issue" ]; then
+    return 0
+  fi
+  set +e
+  crob_labels="$(gh api "repos/$crob_nwo/issues/$crob_issue/labels" --jq '.[].name' 2>>"$crob_log")"
+  set -e
+  if printf '%s\n' "$crob_labels" | grep -qxF "$crob_label_prefix:$crob_phase"; then
+    printf 'issue #%s still carries %s:%s after a BLOCKED tick — either the agent declared a block but skipped relabel-on-block (#27), or the tick blocked before an issue was selected (crash, unparseable status, dirty tree)' \
+      "$crob_issue" "$crob_label_prefix" "$crob_phase"
+  fi
+  return 0
 }
 
 # --- one tick ----------------------------------------------------------------
@@ -353,7 +396,16 @@ run_phase() {
   status="$(extract_status "$transcript")"
   tokens="$(extract_tokens "$agent" "$transcript")"
   echo "LOOP_TOKENS: $tokens" >>"$log"
-  log_status "$status" "$phase via $agent (agent exit $agent_rc)"
+
+  status_detail="$phase via $agent (agent exit $agent_rc)"
+  if [ "$status" = "BLOCKED" ]; then
+    relabel_warning="$(check_relabel_on_block "$phase" "$label_prefix" "$queue" "$nwo" "$log")"
+    if [ -n "$relabel_warning" ]; then
+      echo "$relabel_warning" >>"$log"
+      status_detail="$status_detail — $relabel_warning"
+    fi
+  fi
+  log_status "$status" "$status_detail"
   return 0
 }
 

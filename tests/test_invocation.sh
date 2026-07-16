@@ -99,6 +99,33 @@ tc_render_bounce_marker_tracks_custom_prefix() {
   assert_not_contains "$j" "AFK-BOUNCE:" "default marker gone when prefix overridden"
 }
 
+# Regression (issue #29): review.md never said which wins when the issue's own
+# text conflicts with step 3's safety checklist. QA run 2 (pong-game) found the
+# review agent pass a PR CLEAN reasoning it "uses pickle exactly as the issue
+# mandated", despite pickle.load on a user-supplied path being the canonical
+# unsafe-deserialization pattern the checklist itself names -- one sentence in
+# an issue silently neutralized the last automated safety gate. The rendered
+# review prompt (journaled as the agent argv) must now state the checklist
+# outranks the issue even when the issue explicitly asked for the pattern.
+tc_render_review_states_checklist_outranks_issue() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "grounds to bounce even when" \
+    "review prompt states a checklist hit outranks the issue's own request"
+}
+
+# The precedence rule is only useful to a human if the bounce-back comment
+# actually surfaces the conflict -- a bare rejection would hide that the issue
+# itself asked for the unsafe pattern the bounce is citing.
+tc_render_review_requires_flagging_conflict_in_bounce() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "flag the conflict" \
+    "bounce-back comment must flag the issue-vs-checklist conflict for the human"
+}
+
 # Regression (issue #20): the implement prompt's BLOCKED path, once it has selected
 # an issue, must hand that issue off to a human by relabeling it to
 # `${LABEL_PREFIX}:blocked` — mirroring the review phase's two-strike terminal
@@ -123,6 +150,50 @@ tc_render_implement_blocked_label_tracks_custom_prefix() {
   j="$(wc_journal)"
   assert_not_contains "$j" "AFK:blocked" "default blocked label gone when prefix overridden"
   assert_contains "$j" "ZZ:blocked" "blocked hand-off label tracks custom \${LABEL_PREFIX}"
+}
+
+# Regression (issue #26): QA run 2 (pong-game) caught the implement tick
+# declaring `LOOP_STATUS: BLOCKED — issue #8 depends on open issue #7` by
+# echoing a *previous* tick's own block comment on #8, with no fresh
+# `gh issue view 7` state check — #7 had since merged and closed. The rendered
+# implement prompt must instruct the agent to verify a claimed dependency's
+# CURRENT state itself before declaring a block, and to treat any prior block
+# comment (its own or an earlier tick's) as a historical snapshot rather than
+# live truth. The pre-fix prompt names neither the live state-check command
+# nor this staleness warning.
+tc_render_implement_verifies_live_dependency_state() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "gh issue view <dep-n> --json state" \
+    "implement prompt requires a live dependency-state check before blocking"
+  assert_contains "$j" "historical, not authoritative" \
+    "implement prompt warns that prior block comments are historical, not authoritative"
+}
+
+# Regression (issue #28): the implement prompt's rework path must first look
+# for an existing open PR for the issue and adopt its branch, rather than
+# unconditionally cutting a fresh branch every tick. A bounced-back issue
+# (relabeled AFK:review -> AFK:implement) already has an open PR; because ticks
+# are memoryless and branch slugs are nondeterministic, the only way the next
+# implement tick can know that PR exists is to check GitHub for it before
+# branching — exactly the rule the review phase already uses to find a PR
+# (the open PR on a `${BRANCH_PREFIX}/<issue-number>-*` branch whose body says
+# `Closes #<n>`). Without this check, the tick opens a second, competing PR on
+# a new branch (the bug: pong-game QA run 2, afk/15-cap-ticks PR #18 competing
+# with the already-open afk/15-ticks-cap PR #16) that lingers after the good
+# PR merges. The pre-fix prompt never checked for an existing PR at all.
+tc_render_implement_rework_adopts_existing_pr_branch() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" 'gh pr list --search "Closes #' \
+    "implement prompt checks for an existing open PR for the issue before branching"
+  assert_contains "$j" "git switch <headRefName>" \
+    "implement prompt adopts the existing PR's branch via git switch <headRefName> instead of opening a new one"
+  # shellcheck disable=SC2016  # backtick is literal rendered-prompt text, not command substitution
+  assert_contains "$j" 'not run `gh pr create`' \
+    "implement prompt skips gh pr create when an existing PR was adopted"
 }
 
 # A missing template blocks the tick instead of dispatching a blank prompt.
@@ -363,6 +434,90 @@ tc_gate_blocked_has_no_token_line() {
   log="$(cat "$(phase_log implement)")"
   assert_contains "$log" "LOOP_STATUS: BLOCKED"
   assert_not_contains "$log" "LOOP_TOKENS" "gate-blocked carries no token line"
+}
+
+# ============================================================================
+# Relabel-on-block enforcement (issue #27)
+# ============================================================================
+
+# Prep for the post-BLOCKED label recheck: a real fixture repo, the gate query
+# answering with a specific issue number, and the recheck (`gh api
+# .../issues/<n>/labels`) answering independently — the two are stubbed
+# separately (different gh subcommand families, "issue" vs "api") so one case
+# can script "what the gate saw" and "what the recheck finds afterward"
+# independently within a single tick.
+# Call as: prime_relabel_check <phase> <issue-number> <post-check-labels> <transcript>
+prime_relabel_check() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '%s\n' "$2" | wc_stub_stdout_sub gh issue
+  printf '%s\n' "$3" | wc_stub_stdout_sub gh api
+  printf '%s' "$4" | wc_stub_stdout sbx
+}
+
+# Regression (issue #27): the #20 fix relies entirely on prompt prose ("relabel
+# before ending BLOCKED"), and QA caught the agent skipping it in live use — a
+# BLOCKED tick that never relabeled its issue off AFK:implement, so the issue
+# silently re-enters the queue and re-blocks forever. Nothing on the engine
+# side ever verified the prompt was followed. The engine must catch this
+# itself: a BLOCKED tick whose presumed issue (the oldest/lowest-numbered one
+# queued at gate time) still carries the phase label gets a surfaced warning —
+# in the log, AND on the operator-visible LOOP_STATUS tail line, since that is
+# the only line the operator/clock ever reads. Fails on main (no such check
+# exists at all) and passes with the fix.
+#
+# The assertions below are chained with && rather than run as separate
+# statements: bash 3.2's errexit does not propagate inside a $(...) command
+# substitution, and wc_run_file captures every tc_* through exactly one — so an
+# unchained failing assertion would silently let execution fall through to the
+# next statement instead of failing the test (verified against this suite: an
+# unchained version of this test still reported "ok" against unfixed code,
+# because assert_one_loop_status — its last statement — passes regardless).
+tc_blocked_tick_warns_when_issue_still_labeled() {
+  prime_relabel_check implement 7 "AFK:implement" $'stuck\nLOOP_STATUS: BLOCKED — needs a human'
+  run_loop implement >/dev/null 2>&1
+  log_path="$(phase_log implement)"
+  log="$(cat "$log_path")"
+  tail_line="$(tail -n 1 "$log_path")"
+  assert_contains "$log" "issue #7 still carries AFK:implement" "engine surfaces the unenforced relabel" &&
+  assert_contains "$log" "#27" "keeps the #27 breadcrumb regardless of exact wording" &&
+  assert_contains "$tail_line" "LOOP_STATUS: BLOCKED" &&
+  assert_contains "$tail_line" "issue #7 still carries AFK:implement" \
+    "the warning reaches the one line the operator/clock actually reads" &&
+  assert_one_loop_status "$log_path"
+}
+
+# No false positive: once the issue IS relabeled off AFK:implement (the #20
+# fix's healthy path — e.g. handed off to AFK:blocked), the recheck must stay
+# silent and the LOOP_STATUS detail must be exactly what it always was.
+tc_blocked_tick_no_warning_when_relabeled_off() {
+  prime_relabel_check implement 7 "AFK:blocked" $'handing off\nLOOP_STATUS: BLOCKED — dependency'
+  run_loop implement >/dev/null 2>&1
+  log_path="$(phase_log implement)"
+  log="$(cat "$log_path")"
+  assert_not_contains "$log" "#27" "no warning once the issue is relabeled off :implement" &&
+  assert_contains "$(tail -n 1 "$log_path")" \
+    "LOOP_STATUS: BLOCKED — implement via claude (agent exit 0)" \
+    "detail is unchanged when the hand-off happened correctly"
+}
+
+# The recheck must never run outside a BLOCKED outcome — no extra gh call and
+# no cost on the common DONE/CLEAN/IDLE paths.
+tc_non_blocked_tick_never_probes_issue_labels() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  assert_not_contains "$(wc_journal)" "gh api" "a non-BLOCKED tick never probes issue labels"
+}
+
+# The same check applies to the review phase: its own terminal hand-off (after
+# two bounce-backs, relabeling to AFK:blocked) carries the identical
+# unenforced-relabel risk as the implement phase's #20 hand-off.
+tc_blocked_tick_warns_for_review_phase_too() {
+  prime_relabel_check review 9 "AFK:review" $'still stuck\nLOOP_STATUS: BLOCKED — needs a human'
+  run_loop review >/dev/null 2>&1
+  log="$(cat "$(phase_log review)")"
+  assert_contains "$log" "issue #9 still carries AFK:review" &&
+  assert_contains "$log" "#27" "keeps the #27 breadcrumb for the review phase too"
 }
 
 wc_run_file

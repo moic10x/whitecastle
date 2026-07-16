@@ -115,6 +115,33 @@ tc_prereq_registry_auth_wall_multiline_warning_stops() {
   [ ! -f "$(plist)" ] || wc_fail "no clock when registry auth fails"
 }
 
+# Issue #25: the registry-auth probe must be SCOPED to when a create is
+# actually needed. When both phase sandboxes already exist, create_sandbox will
+# take its reuse path for each and never call `sbx create` — so a registry pull
+# that will never be attempted cannot be a real prereq failure. `sbx ls` (the
+# same reuse check create_sandbox itself uses) reports both names present; the
+# wizard must skip the diagnose probe entirely and proceed all the way to the
+# clock, even though `sbx diagnose` still warns.
+tc_prereq_registry_auth_wall_skipped_when_both_sandboxes_exist() {
+  setup="$(install_with_fixture)"
+  # `sbx ls` lists both loop sandboxes by name (sub-keyed, so it does not
+  # inherit the tool-wide Authentication warning stubbed below).
+  printf '%s\n%s\n' "$(sandbox implement)" "$(sandbox review)" | wc_stub_stdout_sub sbx ls
+  # Every OTHER sbx subcommand (daemon status, diagnose) reports the registry
+  # auth wall via the tool-wide stub.
+  printf 'Daemon: running\nAuthentication: WARNING - cannot pull docker/sandbox-templates: credential helper unavailable (cannot prompt the user for password)\n' | wc_stub_stdout sbx
+
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+
+  j="$(wc_journal)"
+  assert_not_contains "$j" "sbx diagnose" "no create is needed, so the auth probe must not even run"
+  assert_not_contains "$j" "sbx create" "both sandboxes already exist; nothing is created"
+  assert_contains "$out" "sbx registry auth" "still reports the registry-auth line, just not as a failure"
+  assert_not_contains "$out" "FAIL sbx registry auth" "must not be reported as a FAIL"
+  # The wizard proceeds all the way past prereqs to the clock, unblocked.
+  assert_file_exists "$(plist)" "an already-provisioned install reaches the clock despite the auth warning"
+}
+
 tc_prereq_gh_unauth_stops_before_mutations() {
   wc_stub_exit gh 1
   setup="$(install_with_fixture)"
