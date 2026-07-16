@@ -214,6 +214,33 @@ tc_render_implement_requires_verification_evidence_in_pr_body() {
     "implement prompt states a bare pass claim is not evidence"
 }
 
+# Regression (issue #36, code review): the evidence requirement above was found
+# nested only under the fresh-PR / `gh pr create` branch -- the adopted-existing-
+# PR path (step 1 found a bounced-back issue's still-open PR) never required
+# updating its body's evidence section, so a rework tick could leave a stale or
+# absent `## Verification evidence` section on an adopted PR even though it just
+# ran a fresh verify. The rendered implement prompt's adopted-PR instructions
+# must themselves require refreshing that section with the current tick's run,
+# via `gh pr edit`, not just the fresh-PR path.
+tc_render_implement_adopted_pr_also_refreshes_verification_evidence() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  # Slice out just the adopted-PR bullet (between its own heading text and the
+  # next "Otherwise" bullet) so these assertions can't pass merely because the
+  # fresh-PR path (checked above) mentions evidence somewhere else in the prompt.
+  adopted="${j#*"If step 1 adopted an existing open PR"}"
+  adopted="${adopted%%"Otherwise"*}"
+  assert_contains "$adopted" "gh pr edit" \
+    "adopted-PR path updates the PR body via gh pr edit"
+  assert_contains "$adopted" "## Verification evidence" \
+    "adopted-PR path names the verification-evidence section it must refresh"
+  # The journaled argv is %q-quoted (see tests/stubs/_stub_lib.sh), so a literal
+  # apostrophe in the rendered prompt survives as a backslash-escaped \' pair.
+  assert_contains "$adopted" "this tick\\'s commands and output" \
+    "adopted-PR path refreshes evidence with the current tick's fresh run, not a stale one"
+}
+
 # Regression (issue #36): the review prompt must check the PR body's
 # verification-evidence section BEFORE any other review step, and an issue
 # there (missing, incomplete, or non-green) must disqualify the PR without the
@@ -239,9 +266,16 @@ tc_render_review_evidence_check_composes_with_verify_modes() {
   prime_dispatch review "LOOP_STATUS: CLEAN"
   run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
-  assert_contains "$j" "run-the-verify-suite" "\${VERIFY_CMDS} referenced in the evidence check"
-  assert_contains "$j" "308 passed" "\${VERIFY_BASELINE} referenced in the evidence check"
-  assert_contains "$j" "whatever form the configured verification" \
+  # Anchor to the evidence-check section itself (the text between its own
+  # heading and the next one) rather than the whole journal: the pre-existing
+  # "Decide the outcome" section also names \${VERIFY_CMDS}/\${VERIFY_BASELINE},
+  # so asserting against the whole journal would pass even if the evidence
+  # check itself never referenced them.
+  evidence="${j#*"## Verification evidence — checked first"}"
+  evidence="${evidence%%"## Review process"*}"
+  assert_contains "$evidence" "run-the-verify-suite" "\${VERIFY_CMDS} referenced in the evidence check"
+  assert_contains "$evidence" "308 passed" "\${VERIFY_BASELINE} referenced in the evidence check"
+  assert_contains "$evidence" "whatever form the configured verification" \
     "evidence check is phrased generically, not assuming the baseline is always a literal substring"
 }
 

@@ -92,23 +92,31 @@ and never open a PR you are not confident in.
 ## Publish and hand off
 
 1. Push the branch: `git push -u origin HEAD`.
-2. If step 1 adopted an existing open PR, that push already updates it — do
-   not run `gh pr create`: the same head branch cannot carry a second open PR,
-   and opening one anyway is exactly the competing-PR bug this check exists to
-   prevent. Otherwise (a fresh branch with no existing PR), open one against
-   the target repo's default branch. Put `Closes #<n>` in the body so merging
-   the PR closes the issue.
-
-   The body must also include a `## Verification evidence` section: the exact
-   verify command(s) you ran — `${VERIFY_CMDS}` — and the tail of that run's
-   actual output from step 3, pasted verbatim, showing it matches the green
-   baseline `${VERIFY_BASELINE}`. Demand evidence, not assertions: the review
-   phase and the human who eventually merges must be able to see the real run
-   for themselves, not just your claim that it passed — a bare "tests pass"
+2. Every PR body — a brand-new one or an already-open one you adopted — must
+   carry a `## Verification evidence` section: the exact verify command(s)
+   you ran — `${VERIFY_CMDS}` — and the tail of that run's actual output from
+   step 3, pasted verbatim, showing it matches the green baseline
+   `${VERIFY_BASELINE}`. Demand evidence, not assertions: the review phase and
+   the human who eventually merges must be able to see the real run for
+   themselves, not just your claim that it passed — a bare "tests pass"
    sentence with no output attached is not evidence and is grounds for the
-   review phase to bounce the PR back before it reviews anything else. Pass
-   the title and body literally, for example:
-   `gh pr create --title "$TITLE" --body "$BODY"`.
+   review phase to bounce the PR back before it reviews anything else.
+
+   - **If step 1 adopted an existing open PR**, that push already updates it
+     — do not run `gh pr create`: the same head branch cannot carry a second
+     open PR, and opening one anyway is exactly the competing-PR bug this
+     check exists to prevent. Instead, refresh its evidence with *this*
+     tick's fresh run: fetch the current body
+     (`gh pr view <pr> --json body --jq .body`), replace its
+     `## Verification evidence` section — or add one, if the PR predates this
+     requirement — with this tick's commands and output per the paragraph
+     above, keep the rest of the body intact, and push the update with
+     `gh pr edit <pr> --body "$BODY"`.
+   - **Otherwise** (a fresh branch with no existing PR), open one against the
+     target repo's default branch. Put `Closes #<n>` in the body alongside
+     the `## Verification evidence` section above, so merging the PR closes
+     the issue. Pass the title and body literally, for example:
+     `gh pr create --title "$TITLE" --body "$BODY"`.
 3. Hand the issue to the review phase: relabel it from `${LABEL_PREFIX}:implement`
    to `${LABEL_PREFIX}:review`, then comment the PR number on the issue so the
    reviewer can find it — for example:
