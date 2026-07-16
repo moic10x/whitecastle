@@ -99,6 +99,33 @@ tc_render_bounce_marker_tracks_custom_prefix() {
   assert_not_contains "$j" "AFK-BOUNCE:" "default marker gone when prefix overridden"
 }
 
+# Regression (issue #29): review.md never said which wins when the issue's own
+# text conflicts with step 3's safety checklist. QA run 2 (pong-game) found the
+# review agent pass a PR CLEAN reasoning it "uses pickle exactly as the issue
+# mandated", despite pickle.load on a user-supplied path being the canonical
+# unsafe-deserialization pattern the checklist itself names -- one sentence in
+# an issue silently neutralized the last automated safety gate. The rendered
+# review prompt (journaled as the agent argv) must now state the checklist
+# outranks the issue even when the issue explicitly asked for the pattern.
+tc_render_review_states_checklist_outranks_issue() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "grounds to bounce even when" \
+    "review prompt states a checklist hit outranks the issue's own request"
+}
+
+# The precedence rule is only useful to a human if the bounce-back comment
+# actually surfaces the conflict -- a bare rejection would hide that the issue
+# itself asked for the unsafe pattern the bounce is citing.
+tc_render_review_requires_flagging_conflict_in_bounce() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "flag the conflict" \
+    "bounce-back comment must flag the issue-vs-checklist conflict for the human"
+}
+
 # Regression (issue #20): the implement prompt's BLOCKED path, once it has selected
 # an issue, must hand that issue off to a human by relabeling it to
 # `${LABEL_PREFIX}:blocked` — mirroring the review phase's two-strike terminal
