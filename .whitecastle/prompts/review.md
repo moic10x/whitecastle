@@ -58,6 +58,19 @@ code does**. Every original feature, output, and behavior must remain intact.
 5. **Apply this installation's standards**: read `.whitecastle/CODING_STANDARDS.md`
    in this clone and hold the change to it.
 
+## Precedence — the checklist outranks the issue
+
+The issue is the spec for *what* to build, not a waiver for step 3's safety
+checklist. A checklist hit — an injection vulnerability, an unsafe coercion, a
+swallowed exception, a credential/PII leak — is grounds to bounce even when
+the issue's own text explicitly requested that exact pattern. The review tick
+never waives its own checklist on the issue author's say-so; only a human can
+accept that risk.
+
+If you bounce for this reason, the bounce-back comment must flag the conflict
+for the human: name the pattern the issue asked for and the checklist item it
+trips, so whoever reads the bounce sees the tradeoff, not a bare rejection.
+
 ## Decide the outcome
 
 **If the change is adequate** (sound as it stands, whether or not you refined it):
