@@ -125,6 +125,30 @@ tc_render_implement_blocked_label_tracks_custom_prefix() {
   assert_contains "$j" "ZZ:blocked" "blocked hand-off label tracks custom \${LABEL_PREFIX}"
 }
 
+# Regression (issue #28): the implement prompt's rework path must first look
+# for an existing open PR for the issue and adopt its branch, rather than
+# unconditionally cutting a fresh branch every tick. A bounced-back issue
+# (relabeled AFK:review -> AFK:implement) already has an open PR; because ticks
+# are memoryless and branch slugs are nondeterministic, the only way the next
+# implement tick can know that PR exists is to check GitHub for it before
+# branching — exactly the rule the review phase already uses to find a PR
+# (the open PR on a `${BRANCH_PREFIX}/<issue-number>-*` branch whose body says
+# `Closes #<n>`). Without this check, the tick opens a second, competing PR on
+# a new branch (the bug: pong-game QA run 2, afk/15-cap-ticks PR #18 competing
+# with the already-open afk/15-ticks-cap PR #16) that lingers after the good
+# PR merges. The pre-fix prompt never checked for an existing PR at all.
+tc_render_implement_rework_adopts_existing_pr_branch() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" 'gh pr list --search "Closes #' \
+    "implement prompt checks for an existing open PR for the issue before branching"
+  assert_contains "$j" "adopt its branch instead of opening a competing PR" \
+    "implement prompt adopts the existing PR's branch rather than opening a new one"
+  assert_contains "$j" "cannot carry a second open PR" \
+    "implement prompt skips gh pr create when an existing PR was adopted"
+}
+
 # A missing template blocks the tick instead of dispatching a blank prompt.
 # Exercised by running a copy of loop.sh whose sibling prompts/ dir is absent
 # (rendering resolves the template relative to loop.sh's own directory).
