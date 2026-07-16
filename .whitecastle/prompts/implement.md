@@ -102,8 +102,14 @@ guess past missing context, and never open a PR you are not confident in.
      anything, find the newest bounce-back comment so you address what the
      review phase actually flagged, not a guess:
      `gh issue view <n> --json comments --jq '[.comments[] | select(.body | startswith("${LABEL_PREFIX}-BOUNCE:"))] | last.body'`.
-     Treat that comment as the task for this tick, and push your fix to the
-     same branch, updating the same PR. If that comment's body also contains a
+     Also read the inline review threads on the PR for precise file-and-line
+     targets alongside that comment, when the review phase managed to post
+     them: `gh api repos/{owner}/{repo}/pulls/<pr>/comments`. A line-anchored
+     thread names the exact file and line the review phase meant; a missing
+     or empty result just means the advisory layer had nothing to add, not a
+     problem to fix. Treat that comment as the task for this tick, addressing
+     any inline review threads it references, and push your fix to the same
+     branch, updating the same PR. If that comment's body also contains a
      `SIGN:` line, commit that sign to `LEARNINGS.md` at the repo root as part
      of this same fix — see step 2.
    - **Found none**: cut a fresh branch from the latest default branch,
