@@ -47,6 +47,20 @@ tc_render_substitutes_whitelisted_vars() {
   assert_contains "$j" "testrepo" "\${REPO_SLUG} expanded"
 }
 
+# A blank VERIFY_CMDS never renders an empty verify step: the engine substitutes
+# discovery instructions (find and run the repo's own documented verification),
+# so an unpinned install stays language-agnostic instead of dispatching a prompt
+# with a blank command. The prose carries no whitelist var NAME, keeping the
+# render-completeness invariant intact.
+tc_render_blank_verify_cmds_falls_back_to_discovery_instructions() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config VERIFY_CMDS ""
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_not_contains "$j" "VERIFY_CMDS" "no whitelist var name leaks through the fallback"
+  assert_contains "$j" "manifest" "discovery fallback rendered in place of the blank command"
+}
+
 # Literal $VAR shell examples in prompt prose survive untouched (not in whitelist).
 tc_render_preserves_literal_shell_vars() {
   prime_dispatch implement "LOOP_STATUS: DONE"

@@ -30,6 +30,11 @@ REVIEW_AGENT="codex"
 IMPLEMENT_MODEL=""
 REVIEW_MODEL=""
 
-# Verification the implement prompt tells the agent to run before committing.
-# Substituted into the prompt at render time.
+# Verification the prompts tell the agent to run (implement: before committing;
+# review: before pushing refinements). Substituted into the prompts at render
+# time. Repo-specific by nature — the wizard blanks it when creating a fresh
+# config, and a blank value means the wizard derives it autonomously: the
+# implement agent reads the target repo's own docs/manifests, the candidate is
+# rehearsed green in both loop sandboxes, and only then pinned here. Set it by
+# hand only to override that derivation (the wizard still rehearses it).
 VERIFY_CMDS="python -m compileall -q src plugins tests && python -m pytest -q"

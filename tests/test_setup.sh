@@ -486,6 +486,10 @@ tc_wizard_fresh_install_from_example_stops_before_mutation() {
   [ "$rc" -ne 0 ] || wc_fail "a fresh non-interactive install must stop at validation"
   assert_file_exists "$cfg"
   assert_contains "$(cat "$cfg")" 'REPO_URL=""' "created config blanks REPO_URL"
+  # VERIFY_CMDS is blanked alongside identity: the example ships the target repo's
+  # Python toolchain, which must never leak into another repo's install — a
+  # blank value is what triggers the wizard's autonomous derivation instead.
+  assert_contains "$(cat "$cfg")" 'VERIFY_CMDS=""' "created config blanks the example's verify command"
   assert_contains "$out" "REPO_URL is empty" "stops at REPO_URL validation"
   assert_not_contains "$(wc_journal)" "gh issue list" "no queue query before validation"
   assert_not_contains "$(wc_journal)" "sbx create" "no sandbox before validation"
@@ -509,17 +513,19 @@ tc_wizard_creates_config_before_clock() {
 }
 
 # A blank REQUIRED value (not just REPO_URL) stops the wizard before any mutation.
+# (VERIFY_CMDS is deliberately NOT such a value: blank means the wizard derives
+# it autonomously — covered by the verify-command tests below.)
 tc_wizard_blank_required_value_stops_before_mutation() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
-  wc_set_config VERIFY_CMDS ""
+  wc_set_config LABEL_PREFIX ""
   setup="$(wc_install_payload)"
   set +e
   out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
   rc=$?
   set -e
   [ "$rc" -ne 0 ] || wc_fail "a blank required value must stop the wizard"
-  assert_contains "$out" "VERIFY_CMDS" "names the missing value"
+  assert_contains "$out" "LABEL_PREFIX" "names the missing value"
   assert_not_contains "$(wc_journal)" "sbx create" "no sandbox before config validates"
   assert_no_dir "$(base_clone)" "no clone before config validates"
 }
@@ -540,7 +546,7 @@ tc_doctor_flags_missing_config() {
 tc_doctor_flags_blank_required_config_value() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
-  wc_set_config VERIFY_CMDS ""
+  wc_set_config LABEL_PREFIX ""
   mkdir -p "$HOME/loops"
   git clone -q "$url" "$(base_clone)"
   setup="$(wc_install_payload)"
@@ -549,7 +555,101 @@ tc_doctor_flags_blank_required_config_value() {
   rc=$?
   set -e
   [ "$rc" -ne 0 ] || wc_fail "doctor must fail on a blank required config value"
-  assert_contains "$out" "VERIFY_CMDS" "names the blank value"
+  assert_contains "$out" "LABEL_PREFIX" "names the blank value"
+}
+
+# An unpinned verify command is NOT a doctor failure: the engine's render
+# fallback keeps ticks working (in-prompt discovery), so doctor only notes it.
+tc_doctor_notes_unpinned_verify_cmds_without_failing() {
+  setup="$(seed_doctor_state)"
+  wc_set_config VERIFY_CMDS ""
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" doctor 2>&1)"
+  rc=$?
+  set -e
+  assert_eq "$rc" "0" "an unpinned verify command alone must not fail doctor"
+  assert_contains "$out" "verify command not pinned" "doctor notes the unpinned command"
+}
+
+# --- verify command: rehearsed always, derived when blank, pinned on green ----
+
+# A configured VERIFY_CMDS is not taken on faith: the wizard rehearses it inside
+# BOTH phase sandboxes (`sbx exec <sbx> sh -c "cd <tick> && <cmds>"`) so a
+# toolchain the sandbox image lacks fails loudly at setup, not as an endless
+# string of BLOCKED tick logs. No derivation agent runs when a command is
+# already configured.
+tc_wizard_rehearses_configured_verify_cmds_in_both_sandboxes() {
+  setup="$(install_with_fixture)"
+  WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
+  j="$(wc_journal)"
+  rehearsals="$(printf '%s\n' "$j" | grep 'run-the-verify-suite')"
+  assert_not_contains "$j" "claude -p" "no derivation agent when a command is already configured"
+  assert_contains "$rehearsals" "loops/testrepo-implement" "rehearsal runs in the tick clone"
+  assert_contains "$rehearsals" "sbx exec testrepo-afk-implement sh -c" "rehearsed in the implement sandbox"
+  # LAST assertion discriminates (the framework's if-capture disables set -e, so
+  # only the final command decides): main never rehearses, so this fails there.
+  assert_contains "$rehearsals" "sbx exec testrepo-afk-review sh -c" "rehearsed in the review sandbox"
+}
+
+# When the config pins no VERIFY_CMDS, the wizard derives one autonomously: the
+# implement phase's agent, headless in its own sandbox against the fresh tick
+# clone, reads the target repo's own docs/manifests and answers on a WC_VERIFY:
+# marker line (the language-agnostic model — the payload never hardcodes any
+# stack's toolchain and no operator hand-writes one). The candidate is rehearsed
+# in both sandboxes and pinned into the config only after a green run.
+tc_wizard_derives_verify_cmds_when_blank_and_pins_after_green_rehearsal() {
+  wc_set_config VERIFY_CMDS ""
+  setup="$(install_with_fixture)"
+  printf 'I inspected the manifests.\nWC_VERIFY: make check\n' | wc_stub_stdout_sub sbx exec
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  j="$(wc_journal)"
+  assert_contains "$j" "sbx exec testrepo-afk-implement claude -p" "derivation runs the implement agent headless in its sandbox"
+  assert_contains "$out" "make check" "reports the derived candidate"
+  rehearsals="$(printf '%s\n' "$j" | grep 'sh -c' | grep make)"
+  assert_contains "$rehearsals" "testrepo-afk-implement" "candidate rehearsed in the implement sandbox"
+  assert_contains "$rehearsals" "testrepo-afk-review" "candidate rehearsed in the review sandbox"
+  assert_contains "$(cat "$WC_CONFIG")" 'VERIFY_CMDS="make check"' "green rehearsal pins the command into the config"
+}
+
+# Derivation is best-effort: a transcript with no WC_VERIFY answer warns, pins
+# nothing, and lets the wizard finish — the engine's render fallback keeps ticks
+# working by telling the agent to discover verification itself.
+tc_wizard_derivation_failure_warns_pins_nothing_and_continues() {
+  wc_set_config VERIFY_CMDS ""
+  setup="$(install_with_fixture)"
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  assert_file_exists "$(plist)" "a failed derivation still reaches the clock"
+  assert_not_contains "$out" "pinned VERIFY_CMDS" "nothing is pinned"
+  assert_contains "$out" "problem" "tallied as a verification problem"
+  assert_contains "$out" "could not derive" "names the derivation failure"
+}
+
+# A derived candidate lands in a double-quoted shell assignment the engine
+# sources, so shell metacharacters are refused outright — which is also the
+# guard keeping a prompt-injected transcript from smuggling shell into config.
+tc_wizard_rejects_derived_candidate_with_shell_metacharacters() {
+  wc_set_config VERIFY_CMDS ""
+  setup="$(install_with_fixture)"
+  # shellcheck disable=SC2016  # $HOME is the payload under test: it must reach the wizard unexpanded
+  printf '%s\n' 'WC_VERIFY: make check && rm -rf $HOME' | wc_stub_stdout_sub sbx exec
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  assert_file_exists "$(plist)" "the rejection is non-fatal"
+  assert_not_contains "$(cat "$WC_CONFIG")" 'rm -rf' "unsafe candidate never lands in the config"
+  assert_contains "$out" "refusing to pin" "names the rejection"
+}
+
+# A configured command that fails its rehearsal (toolchain missing from the
+# sandbox image, or a command that does not fit this repo) is a loud tallied
+# warning before the clock — never fatal, and the operator's configured value
+# is never silently un-pinned.
+tc_wizard_rehearsal_failure_of_configured_cmds_warns_and_continues() {
+  setup="$(install_with_fixture)"
+  wc_stub_exit_sub sbx exec 1
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  assert_file_exists "$(plist)" "a rehearsal failure is non-fatal"
+  assert_contains "$(cat "$WC_CONFIG")" "run-the-verify-suite" "configured value left in place"
+  assert_contains "$out" "FAIL verify command failed in the implement sandbox" "implement rehearsal failure named"
+  assert_contains "$out" "FAIL verify command failed in the review sandbox" "review rehearsal failure named"
 }
 
 # --- slug collision guard: wizard refuses a colliding base clone (issue #11) --

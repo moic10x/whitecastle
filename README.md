@@ -133,7 +133,7 @@ tick (or `UNKNOWN`), so cost and prompt bloat stay visible.
 | `BRANCH_PREFIX` | Branch brand — drives `afk/<n>-slug` branches |
 | `IMPLEMENT_AGENT` / `REVIEW_AGENT` | Which agent CLI each phase runs: `claude` or `codex` |
 | `IMPLEMENT_MODEL` / `REVIEW_MODEL` | Optional per-phase model pins (empty = agent default) |
-| `VERIFY_CMDS` | Verification the implement agent must run before committing |
+| `VERIFY_CMDS` | Verification both phases run. Leave blank: the wizard derives it from the target repo's own docs/manifests, rehearses it green inside both loop sandboxes, and pins it — the payload never hardcodes a toolchain |
 
 ## Repo map
 
