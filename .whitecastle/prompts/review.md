@@ -81,7 +81,15 @@ trips, so whoever reads the bounce sees the tradeoff, not a bare rejection.
    than pushing a red branch.
 2. Commit any refinements (start the message with `${LABEL_PREFIX}: `) and
    `git push`. If you changed nothing, push nothing.
-3. Remove the review label so the PR now awaits a human merge:
+3. Optionally post a brief approving PR review summarizing what you checked or
+   refined: `gh api repos/{owner}/{repo}/pulls/<pr>/reviews -f event=APPROVE
+   -f body="$SUMMARY"`. Like the bounce-back's inline review, this is advisory
+   only — it never substitutes for the next step's label removal, which
+   remains the sole GitHub-visible signal that the PR awaits a human merge. If
+   this PR is still a draft, post the approving review BEFORE marking it ready
+   (e.g. before any `gh pr ready <pr>`), so the review already exists at the
+   moment the PR leaves draft.
+4. Remove the review label so the PR now awaits a human merge:
    `gh issue edit <n> --remove-label "${LABEL_PREFIX}:review"`.
    Never merge the PR and never close the issue — merging is a human's call.
    End with `LOOP_STATUS: DONE — PR #<pr> refined and pushed` if you pushed
@@ -105,6 +113,24 @@ implement phase's PR-number comment and never a human comment. For example:
   comment body with the marker:
   `gh issue edit <n> --remove-label "${LABEL_PREFIX}:review" --add-label "${LABEL_PREFIX}:implement"`
   then `gh issue comment <n> --body "${LABEL_PREFIX}-BOUNCE: $REASON"`.
+
+  Also post a PR review with line-anchored comments, one per problem, pinned
+  to the offending diff lines: `gh api repos/{owner}/{repo}/pulls/<pr>/reviews
+  -f event=COMMENT --input -` with a JSON body shaped
+  `{"body": "<summary>", "comments": [{"path": "<file>", "line": <line>,
+  "body": "<what's wrong here>"}, ...]}` — one `comments` entry per problem,
+  each naming the exact file and line it critiques.
+
+  This inline review is an advisory layer only, never a second source of
+  truth: the marked `${LABEL_PREFIX}-BOUNCE:` issue comment above
+  is the ONLY counted bounce-back record and the state machine's canonical
+  account (ADR-0001) of how many times this issue has round-tripped.
+  Inline comments are never counted toward the two-strike limit. If posting
+  the inline review fails for any reason (a bad path/line pairing, a file the
+  diff no longer touches, an API error), proceed on the issue comment alone:
+  a failed inline post degrades gracefully to the existing issue-comment-only
+  behavior and is never itself a reason to end BLOCKED.
+
   End with `LOOP_STATUS: DONE — bounced #<n> back to implement`.
 - **Two or more prior markers already** (this bounce would be the third): stop
   the ping-pong and hand it to a human. Apply the blocked label instead and

@@ -229,6 +229,82 @@ tc_render_implement_resume_bounce_lookup_tracks_custom_prefix() {
     "default bounce marker string gone when prefix overridden"
 }
 
+# ============================================================================
+# Inline PR review comments as an advisory layer (issue #43)
+# ============================================================================
+
+# Regression (issue #43): every bounce-back before this fix landed only as
+# prose on the issue -- the diff lines it critiqued were never anchored
+# anywhere a human or a resuming tick could jump straight to. The rendered
+# review prompt must now direct a bounce-back to ALSO post a line-anchored PR
+# review (path + line comments) via the GitHub API, on top of the marked issue
+# comment. The pre-fix prompt never mentions posting a PR review at all.
+tc_render_review_bounce_posts_inline_review() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "post a PR review with line-anchored comments" \
+    "review prompt directs bounce-backs to post a line-anchored PR review" &&
+  assert_contains "$j" "pulls/<pr>/reviews" \
+    "review prompt names the GitHub PR-reviews API endpoint"
+}
+
+# The inline review must never be allowed to become a second source of truth
+# for the two-strike count -- only the marked issue comment is ever counted
+# (ADR-0001's state machine). The pre-fix prompt has no such disclaimer because
+# it has no inline review to disclaim.
+tc_render_review_marks_issue_comment_as_sole_record() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "is the ONLY counted bounce-back record" \
+    "review prompt states the marked issue comment is the sole counted record" &&
+  assert_contains "$j" "Inline comments are never counted toward the two-strike limit" \
+    "review prompt states inline comments are never a second source of truth"
+}
+
+# A failed inline post (bad path/line pairing, API error, etc.) must degrade
+# gracefully to today's issue-comment-only behavior -- it must NEVER be a
+# reason to end BLOCKED. Without this rule an inline-post failure could stall
+# an otherwise-successful bounce-back.
+tc_render_review_inline_post_failure_degrades_gracefully() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "degrades gracefully to the existing issue-comment-only" \
+    "review prompt states a failed inline post degrades gracefully" &&
+  assert_contains "$j" "never itself a reason to end BLOCKED" \
+    "review prompt states an inline-post failure never blocks the tick"
+}
+
+# Composes with draft PRs (issue #40): any approving review the review phase
+# posts on an adequate/clean outcome must land BEFORE the PR is marked ready,
+# so a draft PR always carries its review before it leaves draft.
+tc_render_review_approve_precedes_draft_ready() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "post the approving review BEFORE marking it ready" \
+    "review prompt orders any approving review ahead of marking a draft PR ready"
+}
+
+# Regression (issue #43): the implement phase's bounce-resume path (#35) reads
+# only the newest bounce-back comment; it must ALSO read the PR's inline
+# review threads for precise file-and-line targets, when the review phase
+# managed to post them. The pre-fix prompt never mentions the PR-comments API
+# at all in the resume path.
+tc_render_implement_resume_reads_inline_review_threads() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "inline review threads on the PR" \
+    "implement prompt's resume path reads the PR's inline review threads" &&
+  assert_contains "$j" "pulls/<pr>/comments" \
+    "implement prompt names the GitHub PR-comments (review threads) API endpoint" &&
+  assert_contains "$j" "alongside that comment" \
+    "implement prompt reads review threads alongside the newest bounce-back comment"
+}
+
 # The fresh-issue path (#28's "Found none" branch) renders unchanged by #35:
 # no bounce-comment lookup and no mention of the resume-only marker string
 # leak into the always-present cut-a-fresh-branch instruction.
@@ -548,11 +624,18 @@ tc_blocked_tick_no_warning_when_relabeled_off() {
 }
 
 # The recheck must never run outside a BLOCKED outcome — no extra gh call and
-# no cost on the common DONE/CLEAN/IDLE paths.
+# no cost on the common DONE/CLEAN/IDLE paths. Checked against the engine's
+# own relabel-check invocation (`--jq '.[].name'`, unique to check_relabel_on_block
+# in loop.sh) rather than the bare substring "gh api": issue #43 taught the
+# rendered prompts themselves to instruct the agent to run `gh api` for the
+# advisory inline-PR-review feature, so a plain "gh api" substring check would
+# now false-positive on prompt prose that was journaled as part of dispatch,
+# not on an actual extra engine-side call.
 tc_non_blocked_tick_never_probes_issue_labels() {
   prime_dispatch implement "LOOP_STATUS: DONE"
   run_loop implement >/dev/null 2>&1
-  assert_not_contains "$(wc_journal)" "gh api" "a non-BLOCKED tick never probes issue labels"
+  assert_not_contains "$(wc_journal)" ".\[\].name" \
+    "a non-BLOCKED tick never probes issue labels"
 }
 
 # The same check applies to the review phase: its own terminal hand-off (after
