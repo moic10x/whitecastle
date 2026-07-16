@@ -409,7 +409,7 @@ tc_blocked_tick_warns_when_issue_still_labeled() {
   log="$(cat "$log_path")"
   tail_line="$(tail -n 1 "$log_path")"
   assert_contains "$log" "issue #7 still carries AFK:implement" "engine surfaces the unenforced relabel" &&
-  assert_contains "$log" "see issue #27" &&
+  assert_contains "$log" "#27" "keeps the #27 breadcrumb regardless of exact wording" &&
   assert_contains "$tail_line" "LOOP_STATUS: BLOCKED" &&
   assert_contains "$tail_line" "issue #7 still carries AFK:implement" \
     "the warning reaches the one line the operator/clock actually reads" &&
@@ -424,7 +424,7 @@ tc_blocked_tick_no_warning_when_relabeled_off() {
   run_loop implement >/dev/null 2>&1
   log_path="$(phase_log implement)"
   log="$(cat "$log_path")"
-  assert_not_contains "$log" "relabel-on-block" "no warning once the issue is relabeled off :implement" &&
+  assert_not_contains "$log" "#27" "no warning once the issue is relabeled off :implement" &&
   assert_contains "$(tail -n 1 "$log_path")" \
     "LOOP_STATUS: BLOCKED — implement via claude (agent exit 0)" \
     "detail is unchanged when the hand-off happened correctly"
@@ -445,7 +445,8 @@ tc_blocked_tick_warns_for_review_phase_too() {
   prime_relabel_check review 9 "AFK:review" $'still stuck\nLOOP_STATUS: BLOCKED — needs a human'
   run_loop review >/dev/null 2>&1
   log="$(cat "$(phase_log review)")"
-  assert_contains "$log" "issue #9 still carries AFK:review"
+  assert_contains "$log" "issue #9 still carries AFK:review" &&
+  assert_contains "$log" "#27" "keeps the #27 breadcrumb for the review phase too"
 }
 
 wc_run_file

@@ -181,7 +181,7 @@ check_relabel_on_block() {
   crob_labels="$(gh api "repos/$crob_nwo/issues/$crob_issue/labels" --jq '.[].name' 2>>"$crob_log")"
   set -e
   if printf '%s\n' "$crob_labels" | grep -qxF "$crob_label_prefix:$crob_phase"; then
-    printf 'issue #%s still carries %s:%s after a BLOCKED tick — relabel-on-block did not run (see issue #27)' \
+    printf 'issue #%s still carries %s:%s after a BLOCKED tick — either the agent declared a block but skipped relabel-on-block (#27), or the tick blocked before an issue was selected (crash, unparseable status, dirty tree)' \
       "$crob_issue" "$crob_label_prefix" "$crob_phase"
   fi
   return 0
