@@ -61,11 +61,10 @@ code does**. Every original feature, output, and behavior must remain intact.
 ## Precedence — the checklist outranks the issue
 
 The issue is the spec for *what* to build, not a waiver for step 3's safety
-checklist. A checklist hit — an injection vulnerability, an unsafe coercion, a
-swallowed exception, a credential/PII leak — is grounds to bounce even when
-the issue's own text explicitly requested that exact pattern. The review tick
-never waives its own checklist on the issue author's say-so; only a human can
-accept that risk.
+checklist. A hit on step 3's checklist is grounds to bounce even when the
+issue's own text explicitly requested that exact pattern. The review tick
+never waives its own checklist on the issue author's say-so; only a human
+can accept that risk.
 
 If you bounce for this reason, the bounce-back comment must flag the conflict
 for the human: name the pattern the issue asked for and the checklist item it
