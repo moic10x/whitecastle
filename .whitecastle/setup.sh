@@ -57,6 +57,8 @@ config_path="$wc_here/config"
 . "$wc_here/lib.sh"
 # shellcheck source=.whitecastle/style.sh
 . "$wc_here/style.sh"
+# shellcheck source=.whitecastle/gum.sh
+. "$wc_here/gum.sh"
 
 # --- config ------------------------------------------------------------------
 # $WC_CONFIG names the target repo's config (default: the `config` installed
@@ -96,11 +98,22 @@ is_interactive() { [ -z "${WC_ASSUME_YES:-}" ] && [ -t 0 ]; }
 # there is no one to answer (non-interactive / WC_ASSUME_YES). <hint>, if given,
 # prints as dim text on its own line below the prompt — styled mode only (a
 # no-op in plain mode, via wc_hint), so the plain prompt shape is unchanged.
+#
+# gum enhancement (issue #45): once interactivity is established, an
+# additionally-available gum (WC_GUM_ON, set by gum.sh — PATH + stdin TTY +
+# NO_COLOR unset) upgrades the same prompt to a `gum input` text box with
+# <hint> as its placeholder, instead of the read -r line below. Presentation
+# only — the prompt/default/hint arguments, and what a blank reply resolves
+# to, are identical either way.
 ask() {
   ask_prompt="$1"
   ask_default="$2"
   ask_hint="${3:-}"
   if is_interactive; then
+    if [ "$WC_GUM_ON" -eq 1 ]; then
+      wc_gum_ask "$ask_prompt" "$ask_default" "$ask_hint"
+      return 0
+    fi
     [ -n "$ask_hint" ] && wc_hint "$ask_hint"
     printf '%s [%s]: ' "$ask_prompt" "$ask_default" >&2
     IFS= read -r ask_reply || ask_reply=""
@@ -108,6 +121,25 @@ ask() {
   else
     printf '%s' "$ask_default"
   fi
+}
+
+# ask_choice <prompt> <default> <option...>  — prompt for one of a fixed set of
+# <option...> (today: claude/codex per-phase agents, launchd/routine/manual
+# clock type). Non-interactive / WC_ASSUME_YES: echoes <default>, same as
+# `ask`. Interactive with gum available: a `gum choose` picker restricted to
+# <option...>, <default> pre-highlighted. Interactive without gum: falls back
+# to the plain `ask` text prompt (byte-identical to pre-#45 behavior) — the
+# option list is a hint only in that mode, never enforced, exactly as the
+# free-text prompts it replaces were.
+ask_choice() {
+  ac_prompt="$1"
+  ac_default="$2"
+  shift 2
+  if is_interactive && [ "$WC_GUM_ON" -eq 1 ]; then
+    wc_gum_choose "$ac_prompt" "$ac_default" "$@"
+    return 0
+  fi
+  ask "$ac_prompt" "$ac_default"
 }
 
 # pause <message>  — wait for the operator between manual steps; a no-op when
@@ -306,8 +338,8 @@ collect_config() {
   REPO_SLUG="$(ask "    repo slug" "${REPO_SLUG:-$(slug_from_url "$REPO_URL")}" "short name used in paths and log directories")"
   LABEL_PREFIX="$(ask "    label prefix" "${LABEL_PREFIX:-}" "label brand, e.g. AFK -> AFK:implement")"
   BRANCH_PREFIX="$(ask "    branch prefix" "${BRANCH_PREFIX:-}" "branch brand, e.g. afk -> afk/42-slug")"
-  IMPLEMENT_AGENT="$(ask "    implement agent (claude|codex)" "${IMPLEMENT_AGENT:-}" "agent CLI the implement phase runs")"
-  REVIEW_AGENT="$(ask "    review agent (claude|codex)" "${REVIEW_AGENT:-}" "agent CLI the review phase runs")"
+  IMPLEMENT_AGENT="$(ask_choice "    implement agent (claude|codex)" "${IMPLEMENT_AGENT:-claude}" claude codex)"
+  REVIEW_AGENT="$(ask_choice "    review agent (claude|codex)" "${REVIEW_AGENT:-codex}" claude codex)"
   VERIFY_CMDS="$(ask "    verify commands" "${VERIFY_CMDS:-}" "command(s) the implement agent runs to verify its work")"
   VERIFY_BASELINE="$(ask "    verify baseline" "${VERIFY_BASELINE:-}" "the expected green output those commands produce")"
   IMPLEMENT_MODEL="${IMPLEMENT_MODEL:-}"
@@ -507,7 +539,7 @@ EOF
 }
 
 install_clock() {
-  clock="${WC_CLOCK:-$(ask "Clock type [launchd/routine/manual]" launchd)}"
+  clock="${WC_CLOCK:-$(ask_choice "Clock type [launchd/routine/manual]" launchd launchd routine manual)}"
   case "$clock" in
     launchd)
       cadence="${WC_CADENCE:-$(ask "Trigger cadence in seconds" "$DEFAULT_CADENCE")}"
