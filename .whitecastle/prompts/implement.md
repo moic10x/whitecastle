@@ -79,7 +79,7 @@ and never open a PR you are not confident in.
    no TODO markers in what you commit.
 3. **Verify.** Before committing, run the project's verification exactly:
    `${VERIFY_CMDS}`
-   A green run matches the baseline `${VERIFY_BASELINE}`. If the suite is not
+   A green run exits zero with no failing tests. If the suite is not
    green and you cannot restore it, do not open a PR — hand the issue off exactly
    as above (relabel `${LABEL_PREFIX}:implement` → `${LABEL_PREFIX}:blocked` and
    comment the reason) and end with `LOOP_STATUS: BLOCKED — <reason>`.

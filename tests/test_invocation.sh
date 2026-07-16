@@ -44,7 +44,6 @@ tc_render_substitutes_whitelisted_vars() {
   assert_contains "$j" "AFK:implement" "\${LABEL_PREFIX} expanded"
   assert_contains "$j" "afk/" "\${BRANCH_PREFIX} expanded"
   assert_contains "$j" "run-the-verify-suite" "\${VERIFY_CMDS} expanded"
-  assert_contains "$j" "308 passed" "\${VERIFY_BASELINE} expanded"
   assert_contains "$j" "testrepo" "\${REPO_SLUG} expanded"
 }
 
@@ -73,7 +72,7 @@ tc_render_leaves_no_declared_var_unexpanded() {
   run_loop implement >/dev/null 2>&1
   run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
-  for v in REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL VERIFY_CMDS VERIFY_BASELINE; do
+  for v in REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL VERIFY_CMDS; do
     assert_not_contains "$j" "$v" "declared var $v must be fully substituted in both prompts"
   done
 }

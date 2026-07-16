@@ -86,7 +86,6 @@ REVIEW_AGENT="codex"
 IMPLEMENT_MODEL=""
 REVIEW_MODEL=""
 VERIFY_CMDS="run-the-verify-suite"
-VERIFY_BASELINE="308 passed"
 EOF
 }
 
