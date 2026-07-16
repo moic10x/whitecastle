@@ -134,6 +134,12 @@ wc_hint() {
 # wc_spin_start is followed by a wc_spin_stop before the next printed line, and
 # wc_spin_stop is itself idempotent/safe to call with nothing running.
 WC_SPIN_PID=""
+# Rendered width of the last spinner line ("  <frame> <msg>": 2-space indent +
+# 1 frame char + 1 space + message), tracked so wc_spin_stop can blank exactly
+# what was drawn — a fixed-width clear leaves residual characters trailing on
+# screen once a label (e.g. a login-verify message naming a longer repo slug)
+# runs past that fixed width.
+WC_SPIN_LINE_LEN=0
 
 wc_spin_start() {
   # A stray spinner from a previous (improperly paired) call must never be left
@@ -141,6 +147,7 @@ wc_spin_start() {
   wc_spin_stop
   [ "$WC_STYLE_ON" -eq 1 ] || return 0
   ws_msg="$1"
+  WC_SPIN_LINE_LEN=$((4 + ${#ws_msg}))
   (
     ws_frames="|/-\\"
     ws_i=0
@@ -158,5 +165,16 @@ wc_spin_stop() {
   kill "$WC_SPIN_PID" >/dev/null 2>&1 || true
   wait "$WC_SPIN_PID" 2>/dev/null || true
   WC_SPIN_PID=""
-  printf '\r%s\r' "$(wc_repeat ' ' "$WC_BOX_WIDTH")" >&2
+  # Prefer the terminal's own erase-to-end-of-line (still zero-dependency:
+  # tput is already required for $WC_STYLE_ON, so this only ever runs where
+  # it's available) — robust regardless of label length. Fall back to a
+  # space-clear sized to the actual rendered line if the terminfo entry lacks
+  # the capability, rather than the old fixed WC_BOX_WIDTH guess.
+  ws_el="$(wc_tput el)"
+  if [ -n "$ws_el" ]; then
+    printf '\r%s' "$ws_el" >&2
+  else
+    printf '\r%s\r' "$(wc_repeat ' ' "$WC_SPIN_LINE_LEN")" >&2
+  fi
+  WC_SPIN_LINE_LEN=0
 }
