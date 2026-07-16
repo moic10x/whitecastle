@@ -123,23 +123,27 @@ ask() {
   fi
 }
 
-# ask_choice <prompt> <default> <option...>  — prompt for one of a fixed set of
-# <option...> (today: claude/codex per-phase agents, launchd/routine/manual
-# clock type). Non-interactive / WC_ASSUME_YES: echoes <default>, same as
-# `ask`. Interactive with gum available: a `gum choose` picker restricted to
-# <option...>, <default> pre-highlighted. Interactive without gum: falls back
-# to the plain `ask` text prompt (byte-identical to pre-#45 behavior) — the
-# option list is a hint only in that mode, never enforced, exactly as the
-# free-text prompts it replaces were.
+# ask_choice <prompt> <default> <hint> <option...>  — prompt for one of a
+# fixed set of <option...> (today: claude/codex per-phase agents,
+# launchd/routine/manual clock type). <hint> may be empty. Non-interactive /
+# WC_ASSUME_YES: echoes <default>, same as `ask`. Interactive without gum:
+# falls back to the plain `ask` text prompt, <hint> included — restoring the
+# pre-#45 dim hint line (byte-identical to pre-#45 behavior) — the option
+# list is a hint only in that mode, never enforced, exactly as the free-text
+# prompts it replaces were. Interactive with gum available: a `gum choose`
+# picker restricted to <option...>, <default> pre-highlighted, <hint> folded
+# into the header. Every mode is presentation-only: same prompt/default/hint
+# arguments and the same resulting config either way.
 ask_choice() {
   ac_prompt="$1"
   ac_default="$2"
-  shift 2
+  ac_hint="$3"
+  shift 3
   if is_interactive && [ "$WC_GUM_ON" -eq 1 ]; then
-    wc_gum_choose "$ac_prompt" "$ac_default" "$@"
+    wc_gum_choose "$ac_prompt" "$ac_default" "$ac_hint" "$@"
     return 0
   fi
-  ask "$ac_prompt" "$ac_default"
+  ask "$ac_prompt" "$ac_default" "$ac_hint"
 }
 
 # pause <message>  — wait for the operator between manual steps; a no-op when
@@ -338,8 +342,8 @@ collect_config() {
   REPO_SLUG="$(ask "    repo slug" "${REPO_SLUG:-$(slug_from_url "$REPO_URL")}" "short name used in paths and log directories")"
   LABEL_PREFIX="$(ask "    label prefix" "${LABEL_PREFIX:-}" "label brand, e.g. AFK -> AFK:implement")"
   BRANCH_PREFIX="$(ask "    branch prefix" "${BRANCH_PREFIX:-}" "branch brand, e.g. afk -> afk/42-slug")"
-  IMPLEMENT_AGENT="$(ask_choice "    implement agent (claude|codex)" "${IMPLEMENT_AGENT:-claude}" claude codex)"
-  REVIEW_AGENT="$(ask_choice "    review agent (claude|codex)" "${REVIEW_AGENT:-codex}" claude codex)"
+  IMPLEMENT_AGENT="$(ask_choice "    implement agent (claude|codex)" "${IMPLEMENT_AGENT:-claude}" "agent CLI the implement phase runs" claude codex)"
+  REVIEW_AGENT="$(ask_choice "    review agent (claude|codex)" "${REVIEW_AGENT:-codex}" "agent CLI the review phase runs" claude codex)"
   VERIFY_CMDS="$(ask "    verify commands" "${VERIFY_CMDS:-}" "command(s) the implement agent runs to verify its work")"
   VERIFY_BASELINE="$(ask "    verify baseline" "${VERIFY_BASELINE:-}" "the expected green output those commands produce")"
   IMPLEMENT_MODEL="${IMPLEMENT_MODEL:-}"
@@ -539,7 +543,7 @@ EOF
 }
 
 install_clock() {
-  clock="${WC_CLOCK:-$(ask_choice "Clock type [launchd/routine/manual]" launchd launchd routine manual)}"
+  clock="${WC_CLOCK:-$(ask_choice "Clock type [launchd/routine/manual]" launchd "" launchd routine manual)}"
   case "$clock" in
     launchd)
       cadence="${WC_CADENCE:-$(ask "Trigger cadence in seconds" "$DEFAULT_CADENCE")}"

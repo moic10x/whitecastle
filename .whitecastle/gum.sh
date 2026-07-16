@@ -50,16 +50,22 @@ wc_gum_ask() {
   fi
 }
 
-# wc_gum_choose <prompt> <default> <option...>  — a gum picker restricted to
-# the given <option...> list (today's callers: claude/codex per phase agent,
-# launchd/routine/manual for the clock type), <default> pre-highlighted.
-# Echoes the chosen option — or <default> on a non-zero exit / empty reply —
-# same contract as `ask`.
+# wc_gum_choose <prompt> <default> <hint> <option...>  — a gum picker
+# restricted to the given <option...> list (today's callers: claude/codex per
+# phase agent, launchd/routine/manual for the clock type), <default>
+# pre-highlighted. <hint>, if non-empty, is folded into the picker's header
+# (gum choose has no separate placeholder slot the way `gum input` does) —
+# the same hint text `ask`'s plain fallback would show via wc_hint, just
+# rendered inline instead of on its own dim line. Echoes the chosen option —
+# or <default> on a non-zero exit / empty reply — same contract as `ask`.
 wc_gum_choose() {
   wgc_prompt="$1"
   wgc_default="$2"
-  shift 2
-  if wgc_reply="$(gum choose --header "$wgc_prompt" --selected "$wgc_default" "$@" 2>/dev/null)"; then
+  wgc_hint="$3"
+  shift 3
+  wgc_header="$wgc_prompt"
+  [ -n "$wgc_hint" ] && wgc_header="$wgc_prompt ($wgc_hint)"
+  if wgc_reply="$(gum choose --header "$wgc_header" --selected "$wgc_default" "$@" 2>/dev/null)"; then
     if [ -n "$wgc_reply" ]; then printf '%s' "$wgc_reply"; else printf '%s' "$wgc_default"; fi
   else
     printf '%s' "$wgc_default"
