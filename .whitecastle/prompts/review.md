@@ -153,6 +153,19 @@ implement phase's PR-number comment and never a human comment. For example:
   `gh issue edit <n> --remove-label "${LABEL_PREFIX}:review" --add-label "${LABEL_PREFIX}:implement"`
   then `gh issue comment <n> --body "${LABEL_PREFIX}-BOUNCE: $REASON"`.
   End with `LOOP_STATUS: DONE — bounced #<n> back to implement`.
+
+  If the reason is a pattern likely to recur — a mistake a future implement
+  tick could repeat on a different issue, not a one-off slip specific to this
+  diff — append a proposed durable sign for the target repo's `LEARNINGS.md`
+  to the same comment body: a single, general, one-line rule phrased as an
+  instruction to a future implement tick, on its own line starting with the
+  `SIGN:` marker, for example:
+  `gh issue comment <n> --body "${LABEL_PREFIX}-BOUNCE: $REASON"$'\n'"SIGN: $SIGN"`.
+  Review never writes to `LEARNINGS.md` itself — the implement phase's fixing
+  commit is the only vehicle that does, since review pushes nothing on a
+  bounce — so proposing the wording here is the only way it survives. Skip
+  the `SIGN:` line entirely for one-off mistakes; not every bounce is
+  pattern-worthy.
 - **Two or more prior markers already** (this bounce would be the third): stop
   the ping-pong and hand it to a human. Apply the blocked label instead and
   explain why. This is a terminal hand-off, not another bounce-back, so do *not*

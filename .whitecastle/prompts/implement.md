@@ -31,7 +31,10 @@ If `git config user.email` is unset, set a local identity before committing.
 Pick the **oldest** issue in the queue — the lowest number labeled
 `${LABEL_PREFIX}:implement`. Work exactly one issue this tick. Read it in full
 (`gh issue view <n>`), pull in any parent spec it references, and read the
-relevant source and tests before writing code.
+relevant source and tests before writing code. Then, before writing any code,
+read `LEARNINGS.md` at the repo root if it exists — it accumulates durable
+signs earlier bounce-backs left behind, and applies to every issue this tick
+might pick, not only a resumed one.
 
 ### Check the stuck counter first
 
@@ -100,7 +103,9 @@ guess past missing context, and never open a PR you are not confident in.
      review phase actually flagged, not a guess:
      `gh issue view <n> --json comments --jq '[.comments[] | select(.body | startswith("${LABEL_PREFIX}-BOUNCE:"))] | last.body'`.
      Treat that comment as the task for this tick, and push your fix to the
-     same branch, updating the same PR.
+     same branch, updating the same PR. If that comment's body also contains a
+     `SIGN:` line, commit that sign to `LEARNINGS.md` at the repo root as part
+     of this same fix — see step 2.
    - **Found none**: cut a fresh branch from the latest default branch,
      exactly as before:
      `git switch -c ${BRANCH_PREFIX}/<issue-number>-<short-slug> origin/main`.
@@ -109,6 +114,17 @@ guess past missing context, and never open a PR you are not confident in.
 2. **Implement.** Make the smallest change that fully satisfies the issue. Add
    or update tests for the behavior you change. Leave no commented-out code and
    no TODO markers in what you commit.
+
+   If step 1's **Found one** branch surfaced a bounce-back comment carrying a
+   `SIGN:` line, write that sign into `LEARNINGS.md` at the repo root as part
+   of this fix — review pushes nothing on a bounce, so this fixing commit is
+   the only vehicle that ever writes it. Create the file (a one-line header
+   plus a bulleted list) if it does not exist yet, and add the sign as one new
+   bullet. Curation rule: once the file holds 20 bullets or more, do not just
+   append — read the whole file first and consolidate overlapping or
+   superseded signs into fewer, more general bullets before adding the new
+   one. A bloated steering file causes rule-dropping, so keep it short over
+   complete.
 3. **Verify.** Before committing, run the project's verification exactly:
    `${VERIFY_CMDS}`
    A green run exits zero with no failing tests. Capture the actual

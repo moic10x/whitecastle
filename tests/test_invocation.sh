@@ -370,6 +370,71 @@ tc_render_implement_fresh_path_unchanged() {
     "fresh-issue branch still documented under its original Found none heading"
 }
 
+# Regression (issue #39): a bounce-back correction evaporated once its issue
+# closed — nothing durable survived a recurring mistake across issues. The
+# review prompt must direct a pattern-worthy bounce-back (one likely to recur,
+# not a one-off slip) to also propose a one-line "sign" for the target repo's
+# LEARNINGS.md, marked with a SIGN: line in the same bounce-back comment so a
+# later implement tick can find it.
+tc_render_review_bounce_proposes_learnings_sign() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "pattern likely to recur" \
+    "review prompt calls out pattern-worthy bounce-backs specifically" &&
+  assert_contains "$j" "LEARNINGS.md" \
+    "review prompt names the learnings file the sign belongs in" &&
+  assert_contains "$j" "\"SIGN: \$SIGN\"" \
+    "review prompt shows the SIGN: line format to append to the bounce comment" &&
+  assert_contains "$j" "line entirely for one-off mistakes" \
+    "review prompt makes the SIGN: line optional, not mandatory on every bounce"
+}
+
+# The implement prompt's resume path (#35's Found-one branch) must commit a
+# proposed SIGN: line to LEARNINGS.md as part of the fix -- review pushes
+# nothing on a bounce, so the fixing commit is the only write vehicle.
+tc_render_implement_resume_commits_learnings_sign() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "carrying a" \
+    "implement prompt's Implement step checks for a SIGN: line from the resumed bounce comment" &&
+  assert_contains "$j" "write that sign into \`LEARNINGS.md\`" \
+    "implement prompt commits the proposed sign to LEARNINGS.md as part of the fix" &&
+  assert_contains "$j" "the only vehicle that ever writes it" \
+    "implement prompt states the fixing commit is the only write path (review pushes nothing on a bounce)"
+}
+
+# The implement prompt's context-gathering step (issue selection, before any
+# code is written) must read LEARNINGS.md when present -- applying to every
+# issue this tick picks, not only a resumed bounce-back.
+tc_render_implement_reads_learnings_before_coding() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "read \`LEARNINGS.md\` at the repo root if it exists" \
+    "implement prompt reads LEARNINGS.md, when present, before writing code" &&
+  assert_contains "$j" "before writing any code" \
+    "implement prompt places the LEARNINGS.md read before code is written"
+}
+
+# A curation rule must cap the file's growth: past a stated size, the implement
+# tick consolidates existing signs instead of just appending the new one, so a
+# bloated steering file never causes later signs to be dropped/ignored.
+tc_render_implement_learnings_curation_rule_caps_growth() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "20 bullets or more" \
+    "implement prompt states a concrete size threshold for the learnings file" &&
+  assert_contains "$j" "do not just" \
+    "implement prompt says not to merely append past the threshold" &&
+  assert_contains "$j" "consolidate overlapping or" \
+    "implement prompt directs consolidating existing signs, not unbounded appending" &&
+  assert_contains "$j" "causes rule-dropping" \
+    "implement prompt explains why the cap matters (a bloated file causes rule-dropping)"
+}
+
 # ============================================================================
 # Implement-side two-strike stuck marker (issue #34)
 # ============================================================================
