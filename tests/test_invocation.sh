@@ -411,4 +411,88 @@ tc_gate_blocked_has_no_token_line() {
   assert_not_contains "$log" "LOOP_TOKENS" "gate-blocked carries no token line"
 }
 
+# ============================================================================
+# Relabel-on-block enforcement (issue #27)
+# ============================================================================
+
+# Prep for the post-BLOCKED label recheck: a real fixture repo, the gate query
+# answering with a specific issue number, and the recheck (`gh api
+# .../issues/<n>/labels`) answering independently — the two are stubbed
+# separately (different gh subcommand families, "issue" vs "api") so one case
+# can script "what the gate saw" and "what the recheck finds afterward"
+# independently within a single tick.
+# Call as: prime_relabel_check <phase> <issue-number> <post-check-labels> <transcript>
+prime_relabel_check() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '%s\n' "$2" | wc_stub_stdout_sub gh issue
+  printf '%s\n' "$3" | wc_stub_stdout_sub gh api
+  printf '%s' "$4" | wc_stub_stdout sbx
+}
+
+# Regression (issue #27): the #20 fix relies entirely on prompt prose ("relabel
+# before ending BLOCKED"), and QA caught the agent skipping it in live use — a
+# BLOCKED tick that never relabeled its issue off AFK:implement, so the issue
+# silently re-enters the queue and re-blocks forever. Nothing on the engine
+# side ever verified the prompt was followed. The engine must catch this
+# itself: a BLOCKED tick whose presumed issue (the oldest/lowest-numbered one
+# queued at gate time) still carries the phase label gets a surfaced warning —
+# in the log, AND on the operator-visible LOOP_STATUS tail line, since that is
+# the only line the operator/clock ever reads. Fails on main (no such check
+# exists at all) and passes with the fix.
+#
+# The assertions below are chained with && rather than run as separate
+# statements: bash 3.2's errexit does not propagate inside a $(...) command
+# substitution, and wc_run_file captures every tc_* through exactly one — so an
+# unchained failing assertion would silently let execution fall through to the
+# next statement instead of failing the test (verified against this suite: an
+# unchained version of this test still reported "ok" against unfixed code,
+# because assert_one_loop_status — its last statement — passes regardless).
+tc_blocked_tick_warns_when_issue_still_labeled() {
+  prime_relabel_check implement 7 "AFK:implement" $'stuck\nLOOP_STATUS: BLOCKED — needs a human'
+  run_loop implement >/dev/null 2>&1
+  log_path="$(phase_log implement)"
+  log="$(cat "$log_path")"
+  tail_line="$(tail -n 1 "$log_path")"
+  assert_contains "$log" "issue #7 still carries AFK:implement" "engine surfaces the unenforced relabel" &&
+  assert_contains "$log" "#27" "keeps the #27 breadcrumb regardless of exact wording" &&
+  assert_contains "$tail_line" "LOOP_STATUS: BLOCKED" &&
+  assert_contains "$tail_line" "issue #7 still carries AFK:implement" \
+    "the warning reaches the one line the operator/clock actually reads" &&
+  assert_one_loop_status "$log_path"
+}
+
+# No false positive: once the issue IS relabeled off AFK:implement (the #20
+# fix's healthy path — e.g. handed off to AFK:blocked), the recheck must stay
+# silent and the LOOP_STATUS detail must be exactly what it always was.
+tc_blocked_tick_no_warning_when_relabeled_off() {
+  prime_relabel_check implement 7 "AFK:blocked" $'handing off\nLOOP_STATUS: BLOCKED — dependency'
+  run_loop implement >/dev/null 2>&1
+  log_path="$(phase_log implement)"
+  log="$(cat "$log_path")"
+  assert_not_contains "$log" "#27" "no warning once the issue is relabeled off :implement" &&
+  assert_contains "$(tail -n 1 "$log_path")" \
+    "LOOP_STATUS: BLOCKED — implement via claude (agent exit 0)" \
+    "detail is unchanged when the hand-off happened correctly"
+}
+
+# The recheck must never run outside a BLOCKED outcome — no extra gh call and
+# no cost on the common DONE/CLEAN/IDLE paths.
+tc_non_blocked_tick_never_probes_issue_labels() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  assert_not_contains "$(wc_journal)" "gh api" "a non-BLOCKED tick never probes issue labels"
+}
+
+# The same check applies to the review phase: its own terminal hand-off (after
+# two bounce-backs, relabeling to AFK:blocked) carries the identical
+# unenforced-relabel risk as the implement phase's #20 hand-off.
+tc_blocked_tick_warns_for_review_phase_too() {
+  prime_relabel_check review 9 "AFK:review" $'still stuck\nLOOP_STATUS: BLOCKED — needs a human'
+  run_loop review >/dev/null 2>&1
+  log="$(cat "$(phase_log review)")"
+  assert_contains "$log" "issue #9 still carries AFK:review" &&
+  assert_contains "$log" "#27" "keeps the #27 breadcrumb for the review phase too"
+}
+
 wc_run_file
