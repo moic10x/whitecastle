@@ -195,6 +195,89 @@ tc_render_implement_rework_adopts_existing_pr_branch() {
     "implement prompt skips gh pr create when an existing PR was adopted"
 }
 
+# Regression (issue #36): "demand evidence, not assertions" -- verifier theater
+# (approving on the agent's own claim of a green run, with no output to check)
+# is a catalogued failure mode. The implement prompt must require the PR body
+# to carry a verification-evidence section with the exact verify commands run
+# and the tail of their actual (green) output, so the review phase and the
+# eventual human merger have something real to check instead of a claim.
+tc_render_implement_requires_verification_evidence_in_pr_body() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "## Verification evidence" \
+    "implement prompt names the required PR-body evidence section"
+  assert_contains "$j" "tail of that run" \
+    "implement prompt requires the tail of the verify run's actual output"
+  assert_contains "$j" "not evidence" \
+    "implement prompt states a bare pass claim is not evidence"
+}
+
+# Regression (issue #36, code review): the evidence requirement above was found
+# nested only under the fresh-PR / `gh pr create` branch -- the adopted-existing-
+# PR path (step 1 found a bounced-back issue's still-open PR) never required
+# updating its body's evidence section, so a rework tick could leave a stale or
+# absent `## Verification evidence` section on an adopted PR even though it just
+# ran a fresh verify. The rendered implement prompt's adopted-PR instructions
+# must themselves require refreshing that section with the current tick's run,
+# via `gh pr edit`, not just the fresh-PR path.
+tc_render_implement_adopted_pr_also_refreshes_verification_evidence() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  # Slice out just the adopted-PR bullet (between its own heading text and the
+  # next "Otherwise" bullet) so these assertions can't pass merely because the
+  # fresh-PR path (checked above) mentions evidence somewhere else in the prompt.
+  adopted="${j#*"If step 1 adopted an existing open PR"}"
+  adopted="${adopted%%"Otherwise"*}"
+  assert_contains "$adopted" "gh pr edit" \
+    "adopted-PR path updates the PR body via gh pr edit"
+  assert_contains "$adopted" "## Verification evidence" \
+    "adopted-PR path names the verification-evidence section it must refresh"
+  # The journaled argv is %q-quoted (see tests/stubs/_stub_lib.sh), so a literal
+  # apostrophe in the rendered prompt survives as a backslash-escaped \' pair.
+  assert_contains "$adopted" "this tick\\'s commands and output" \
+    "adopted-PR path refreshes evidence with the current tick's fresh run, not a stale one"
+}
+
+# Regression (issue #36): the review prompt must check the PR body's
+# verification-evidence section BEFORE any other review step, and an issue
+# there (missing, incomplete, or non-green) must disqualify the PR without the
+# reviewer doing any further review work.
+tc_render_review_checks_evidence_before_other_steps() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "checked first, before any other review step" \
+    "review prompt checks verification evidence before all other review steps"
+  assert_contains "$j" "do not review the diff at all" \
+    "review prompt skips the rest of the review when evidence fails"
+  assert_contains "$j" "Only once the evidence section passes this check" \
+    "review process proper only starts after evidence passes"
+}
+
+# Regression (issue #36): the green criterion must be phrased against the
+# configured verification (\${VERIFY_CMDS} / \${VERIFY_BASELINE}) rather than
+# hardcoding "the baseline is a literal substring" -- so the same prompt text
+# composes with a future non-substring verify mode (issue #33) as well as
+# today's baseline-string mode.
+tc_render_review_evidence_check_composes_with_verify_modes() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  # Anchor to the evidence-check section itself (the text between its own
+  # heading and the next one) rather than the whole journal: the pre-existing
+  # "Decide the outcome" section also names \${VERIFY_CMDS}/\${VERIFY_BASELINE},
+  # so asserting against the whole journal would pass even if the evidence
+  # check itself never referenced them.
+  evidence="${j#*"## Verification evidence — checked first"}"
+  evidence="${evidence%%"## Review process"*}"
+  assert_contains "$evidence" "run-the-verify-suite" "\${VERIFY_CMDS} referenced in the evidence check"
+  assert_contains "$evidence" "308 passed" "\${VERIFY_BASELINE} referenced in the evidence check"
+  assert_contains "$evidence" "whatever form the configured verification" \
+    "evidence check is phrased generically, not assuming the baseline is always a literal substring"
+}
+
 # Regression (issue #35): #28 taught the tick to adopt an existing PR's branch,
 # but never told it WHAT to fix once there — a bounced-back issue's PR needs
 # the newest `${LABEL_PREFIX}-BOUNCE:` comment addressed, not a guess at what
