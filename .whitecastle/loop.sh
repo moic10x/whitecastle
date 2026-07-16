@@ -157,8 +157,10 @@ extract_tokens() {
 # caught the agent skipping in live use (issue #20's exact failure mode
 # recurring, because nothing on the engine side ever verified it). A BLOCKED
 # tick whose presumed issue — the lowest-numbered, oldest pick per the prompts'
-# own selection rule — still carries the phase label means the hand-off never
-# happened: the issue is silently re-queued and re-blocks again next trigger.
+# own selection rule — still carries the phase label gets surfaced: either the
+# hand-off was skipped (the #27 failure) or the tick blocked before selecting
+# an issue at all (crash, unparseable status, dirty tree). The warning names
+# both causes; either way the issue is still queued for the next trigger.
 # Prints one warning line on stdout when that is true (nothing otherwise); the
 # caller folds it into the log and the tail LOOP_STATUS detail, the one line
 # the operator/clock actually reads. A direct `gh api` label fetch for the
