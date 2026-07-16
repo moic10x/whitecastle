@@ -81,12 +81,17 @@ trips, so whoever reads the bounce sees the tradeoff, not a bare rejection.
    than pushing a red branch.
 2. Commit any refinements (start the message with `${LABEL_PREFIX}: `) and
    `git push`. If you changed nothing, push nothing.
-3. Optionally post a brief approving PR review summarizing what you checked or
-   refined: `gh api repos/{owner}/{repo}/pulls/<pr>/reviews -f event=APPROVE
-   -f body="$SUMMARY"`. Like the bounce-back's inline review, this is advisory
-   only — it never substitutes for the next step's label removal, which
-   remains the sole GitHub-visible signal that the PR awaits a human merge. If
-   this PR is still a draft, post the approving review BEFORE marking it ready
+3. Optionally post a brief approving-in-spirit PR review summarizing what you
+   checked or refined: `gh api repos/{owner}/{repo}/pulls/<pr>/reviews --input -`
+   with a JSON body shaped `{"event": "COMMENT", "body": "$SUMMARY"}` — a
+   submitted COMMENT review, not APPROVE. You are posting under the same gh
+   identity that opened the PR, and GitHub rejects self-approval on an
+   APPROVE-event review with a 422; a COMMENT-event review carries the same
+   advisory intent without that rejection. Like the bounce-back's inline
+   review, this is advisory only — it never substitutes for the next step's
+   label removal, which remains the sole GitHub-visible signal that the PR
+   awaits a human merge.
+   If this PR is still a draft, post the approving review BEFORE marking it ready
    (e.g. before any `gh pr ready <pr>`), so the review already exists at the
    moment the PR leaves draft.
 4. Remove the review label so the PR now awaits a human merge:
@@ -116,10 +121,18 @@ implement phase's PR-number comment and never a human comment. For example:
 
   Also post a PR review with line-anchored comments, one per problem, pinned
   to the offending diff lines: `gh api repos/{owner}/{repo}/pulls/<pr>/reviews
-  -f event=COMMENT --input -` with a JSON body shaped
-  `{"body": "<summary>", "comments": [{"path": "<file>", "line": <line>,
-  "body": "<what's wrong here>"}, ...]}` — one `comments` entry per problem,
-  each naming the exact file and line it critiques.
+  --input -` with a JSON body shaped
+  `{"event": "COMMENT", "body": "<summary>", "comments": [{"path": "<file>",
+  "line": <line>, "body": "<what's wrong here>"}, ...]}` — one `comments`
+  entry per problem, each naming the exact file and line it critiques.
+  `"event": "COMMENT"` must be inside this JSON body, not passed as a
+  separate `-f event=...` flag: when `--input` supplies the request body,
+  `gh api` appends `-f` fields to the URL query string instead of merging
+  them into the body, so a `-f event=COMMENT` alongside `--input -` would
+  never reach GitHub's create-review endpoint. Without `event` in the body,
+  GitHub defaults the review to PENDING (unsubmitted) — invisible to
+  everyone but the poster — so `event` must be a body field, always
+  submitting the review immediately.
 
   This inline review is an advisory layer only, never a second source of
   truth: the marked `${LABEL_PREFIX}-BOUNCE:` issue comment above

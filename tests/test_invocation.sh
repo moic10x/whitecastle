@@ -249,6 +249,25 @@ tc_render_review_bounce_posts_inline_review() {
     "review prompt names the GitHub PR-reviews API endpoint"
 }
 
+# Regression (code review finding on #43): `gh api` appends `-f` fields to the
+# URL query string rather than merging them into the body whenever `--input`
+# supplies the body, and GitHub's create-review endpoint reads `event` from
+# the body. A `-f event=COMMENT` alongside `--input -` would silently leave
+# the review PENDING (unsubmitted, invisible to everyone but the poster). The
+# fix puts `"event": "COMMENT"` inside the JSON body itself and never pairs a
+# `-f event=` flag with `--input` on the same command.
+tc_render_review_bounce_review_submits_event_in_body() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" '"event": "COMMENT", "body": "<summary>", "comments"' \
+    "bounce-back inline review puts event inside the --input JSON body" &&
+  assert_not_contains "$j" "-f event=COMMENT --input" \
+    "bounce-back inline review never pairs -f event=COMMENT with --input" &&
+  assert_not_contains "$j" "--input - -f event=" \
+    "bounce-back inline review never pairs --input with a trailing -f event="
+}
+
 # The inline review must never be allowed to become a second source of truth
 # for the two-strike count -- only the marked issue comment is ever counted
 # (ADR-0001's state machine). The pre-fix prompt has no such disclaimer because
@@ -286,6 +305,23 @@ tc_render_review_approve_precedes_draft_ready() {
   j="$(wc_journal)"
   assert_contains "$j" "post the approving review BEFORE marking it ready" \
     "review prompt orders any approving review ahead of marking a draft PR ready"
+}
+
+# Regression (code review finding on #43): the adequate-path review is posted
+# under the same gh identity that opened the PR, so an APPROVE-event review
+# gets rejected by GitHub with a 422 ("Can not approve your own pull
+# request"), making the step generally inert. The fix posts a submitted
+# COMMENT-event review instead -- same advisory intent, no self-approval
+# rejection.
+tc_render_review_adequate_path_avoids_self_approval_rejection() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  # shellcheck disable=SC2016  # $SUMMARY is literal rendered-prompt text, not command substitution
+  assert_contains "$j" '{"event": "COMMENT", "body": "$SUMMARY"}' \
+    "adequate-path review submits a COMMENT-event review with a summary body" &&
+  assert_not_contains "$j" "event=APPROVE" \
+    "adequate-path review no longer requests an APPROVE event (self-approval 422)"
 }
 
 # Regression (issue #43): the implement phase's bounce-resume path (#35) reads
