@@ -339,23 +339,21 @@ tc_render_review_checks_evidence_before_other_steps() {
 }
 
 # Regression (issue #36): the green criterion must be phrased against the
-# configured verification (\${VERIFY_CMDS} / \${VERIFY_BASELINE}) rather than
-# hardcoding "the baseline is a literal substring" -- so the same prompt text
-# composes with a future non-substring verify mode (issue #33) as well as
-# today's baseline-string mode.
+# configured verification (\${VERIFY_CMDS} and exit-code green) rather than
+# hardcoding any one success shape -- so the same prompt text composes with
+# whatever verification a target repo configures.
 tc_render_review_evidence_check_composes_with_verify_modes() {
   prime_dispatch review "LOOP_STATUS: CLEAN"
   run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
   # Anchor to the evidence-check section itself (the text between its own
   # heading and the next one) rather than the whole journal: the pre-existing
-  # "Decide the outcome" section also names \${VERIFY_CMDS}/\${VERIFY_BASELINE},
-  # so asserting against the whole journal would pass even if the evidence
-  # check itself never referenced them.
+  # "Decide the outcome" section also names \${VERIFY_CMDS}, so asserting
+  # against the whole journal would pass even if the evidence check itself
+  # never referenced it.
   evidence="${j#*"## Verification evidence — checked first"}"
   evidence="${evidence%%"## Review process"*}"
   assert_contains "$evidence" "run-the-verify-suite" "\${VERIFY_CMDS} referenced in the evidence check"
-  assert_contains "$evidence" "308 passed" "\${VERIFY_BASELINE} referenced in the evidence check"
   assert_contains "$evidence" "whatever form the configured verification" \
     "evidence check is phrased generically, not assuming the baseline is always a literal substring"
 }

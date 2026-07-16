@@ -109,7 +109,11 @@ guess past missing context, and never open a PR you are not confident in.
      or empty result just means the advisory layer had nothing to add, not a
      problem to fix. Treat that comment as the task for this tick, addressing
      any inline review threads it references, and push your fix to the same
-     branch, updating the same PR. If that comment's body also contains a
+     branch, updating the same PR. If no marked bounce-back comment exists at
+     all (a previous tick crashed between pushing and relabeling, so there is
+     no correction to address), the adopted PR itself is the task: re-verify
+     it and continue below, publishing and handing off idempotently on the
+     same branch and PR. If that comment's body also contains a
      `SIGN:` line, commit that sign to `LEARNINGS.md` at the repo root as part
      of this same fix — see step 2.
    - **Found none**: cut a fresh branch from the latest default branch,
@@ -150,8 +154,8 @@ guess past missing context, and never open a PR you are not confident in.
 2. Every PR body — a brand-new one or an already-open one you adopted — must
    carry a `## Verification evidence` section: the exact verify command(s)
    you ran — `${VERIFY_CMDS}` — and the tail of that run's actual output from
-   step 3, pasted verbatim, showing it matches the green baseline
-   `${VERIFY_BASELINE}`. Demand evidence, not assertions: the review phase and
+   step 3, pasted verbatim, showing the green run: a zero exit with no
+   failing tests. Demand evidence, not assertions: the review phase and
    the human who eventually merges must be able to see the real run for
    themselves, not just your claim that it passed — a bare "tests pass"
    sentence with no output attached is not evidence and is grounds for the

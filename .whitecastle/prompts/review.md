@@ -49,12 +49,10 @@ read the PR body (`gh pr view <pr> --json body --jq .body`) and check its
   run — `${VERIFY_CMDS}`.
 - It must carry the tail of that run's actual output, not a paraphrase or a
   bare "tests pass" claim.
-- That output must be green against the configured verification: for a
-  literal-string baseline, the baseline `${VERIFY_BASELINE}` must appear
-  verbatim in the captured output; whatever form the configured verification
-  takes, the captured output must show that run's own reported success (for
-  example a matching baseline string, or a reported zero exit code) — never
-  just the agent's word for it.
+- That output must be green against the configured verification —
+  whatever form the configured verification takes, the captured output must
+  show that run's own reported success (for example a reported zero exit
+  code with no failing tests) — never just the agent's word for it.
 
 If the section is missing, is incomplete (no commands, or no captured output),
 or the captured output does not show a green run, that alone disqualifies the
@@ -136,8 +134,8 @@ trips, so whoever reads the bounce sees the tradeoff, not a bare rejection.
    APPROVE-event review with a 422; a COMMENT-event review carries the same
    advisory intent without that rejection. Like the bounce-back's inline
    review, this is advisory only — it never substitutes for the next step's
-   label removal, which remains the sole GitHub-visible signal that the PR
-   awaits a human merge.
+   ready-flip and label removal, which remain the loop's actual hand-off
+   marking the PR as awaiting a human merge.
    If this PR is still a draft, post the approving review BEFORE marking it ready
    (e.g. before any `gh pr ready <pr>`), so the review already exists at the
    moment the PR leaves draft.
