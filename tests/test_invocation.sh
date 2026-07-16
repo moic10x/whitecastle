@@ -241,6 +241,42 @@ tc_render_implement_rework_adopts_existing_pr_branch() {
     "implement prompt skips gh pr create when an existing PR was adopted"
 }
 
+# Regression/feature (issue #40): "no label + open PR = awaiting human merge"
+# was invisible in the PR list — a just-opened PR and a review-cleared PR look
+# identical where the operator actually looks. The implement phase must open
+# every PR as a draft: the rendered implement prompt's `gh pr create` example
+# must carry `--draft`.
+tc_render_implement_opens_pr_as_draft() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "gh pr create --draft" \
+    "implement prompt opens PRs as drafts"
+}
+
+# The review phase must mark the PR ready for review in the same step that
+# removes the review label on the adequate (clear) path — the draft-to-ready
+# flip is the operator-visible signal that review cleared it.
+tc_render_review_marks_pr_ready_on_clear() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "gh pr ready <pr>" \
+    "review prompt marks the PR ready in the same step as clearing the review label"
+}
+
+# On the bounce path (both the ordinary bounce-back and the terminal two-strike
+# hand-off), the PR must stay a draft — the rendered review prompt must tell the
+# agent never to run `gh pr ready` there.
+tc_render_review_leaves_pr_draft_on_bounce() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  # shellcheck disable=SC2016  # backtick is literal rendered-prompt text, not command substitution
+  assert_contains "$j" 'Never run `gh pr ready` on this path' \
+    "review prompt leaves the PR a draft on the bounce path"
+}
+
 # Regression (issue #36): "demand evidence, not assertions" -- verifier theater
 # (approving on the agent's own claim of a green run, with no output to check)
 # is a catalogued failure mode. The implement prompt must require the PR body
