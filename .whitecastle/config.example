@@ -34,3 +34,13 @@ REVIEW_MODEL=""
 # the expected green baseline. Substituted into the prompt at render time.
 VERIFY_CMDS="python -m compileall -q src plugins tests && python -m pytest -q"
 VERIFY_BASELINE="308 passed, 1 skipped"
+
+# Self-hosting mode. Default off ("false"): rendered prompts carry the standard
+# guard forbidding any edit under `.whitecastle/` — correct for every normal
+# target repo, where the payload is installed infrastructure to protect, not
+# the product being built. Set to "true" ONLY when this installation's target
+# repo is White Castle's own source repo (self-hosting White Castle on itself):
+# rendered prompts then put payload edits in scope instead, still require green
+# verification before commit, and still forbid editing the installed
+# `.whitecastle/config` file — the live loop's own configuration.
+SELF_HOSTED="false"

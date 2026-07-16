@@ -520,4 +520,65 @@ tc_blocked_tick_warns_for_review_phase_too() {
   assert_contains "$log" "#27" "keeps the #27 breadcrumb for the review phase too"
 }
 
+# ============================================================================
+# Self-hosting SELF_HOSTED guard (issue #32)
+# ============================================================================
+
+# Default (SELF_HOSTED unset, as in the test config): both rendered prompts
+# carry the current payload-protection guard unchanged, each with its own
+# phase-specific scope clause, and neither carries the self-hosting wording.
+tc_render_guard_default_forbids_payload_edits() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prompt, not command substitution
+  assert_contains "$j" 'Never edit anything under `.whitecastle/`, and never touch files outside the scope of the one issue you pick.' \
+    "implement prompt keeps the default guard, scoped to the issue"
+  # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prompt, not command substitution
+  assert_contains "$j" 'Never edit anything under `.whitecastle/`, and confine every change to the one PR you pick.' \
+    "review prompt keeps the default guard, scoped to the PR"
+  assert_not_contains "$j" "payload is the product itself" \
+    "self-hosting guard text absent when SELF_HOSTED is unset"
+}
+
+# SELF_HOSTED=false is explicitly the default, same as unset.
+tc_render_guard_explicit_false_is_default() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config SELF_HOSTED "false"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prompt, not command substitution
+  assert_contains "$j" 'Never edit anything under `.whitecastle/`, and never touch files outside the scope of the one issue you pick.' \
+    "SELF_HOSTED=false renders the same default guard as unset"
+}
+
+# SELF_HOSTED=true: both rendered prompts put payload edits in scope, still
+# require green verification before commit, and still forbid editing the
+# installed config file — with each phase's own scope clause preserved and the
+# default guard sentence gone.
+tc_render_guard_self_hosted_puts_payload_in_scope() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config SELF_HOSTED "true"
+  run_loop implement >/dev/null 2>&1
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "payload is the product itself" \
+    "self-hosting guard puts payload edits in scope"
+  assert_contains "$j" "keep verification green before you commit" \
+    "self-hosting guard still requires green verification before commit"
+  # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prompt, not command substitution
+  assert_contains "$j" 'installed `.whitecastle/config` file' \
+    "self-hosting guard still forbids editing the installed config"
+  assert_contains "$j" "is still never edited" \
+    "self-hosting guard states the installed config is never edited"
+  assert_contains "$j" "never touch files outside the scope of the one issue you pick." \
+    "implement's scope clause survives in self-hosted mode"
+  assert_contains "$j" "confine every change to the one PR you pick." \
+    "review's scope clause survives in self-hosted mode"
+  # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prompt, not command substitution
+  assert_not_contains "$j" 'Never edit anything under `.whitecastle/`, and' \
+    "default guard sentence gone once self-hosted"
+}
+
 wc_run_file

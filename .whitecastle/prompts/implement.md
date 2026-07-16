@@ -7,9 +7,8 @@ labels and comments — must land on GitHub before you stop. This session is
 exactly one unit of work: implement one issue end to end, then stop.
 
 You are running inside a fresh clone of the target repo (${REPO_URL}). The
-`.whitecastle/` directory in this clone is the installed loop machinery. Never
-edit anything under `.whitecastle/`, and never touch files outside the scope of
-the one issue you pick.
+`.whitecastle/` directory in this clone is the installed loop machinery.
+${GUARD_TEXT}
 
 ## Preflight — stop before changing anything
 
