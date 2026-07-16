@@ -81,7 +81,10 @@ trips, so whoever reads the bounce sees the tradeoff, not a bare rejection.
    than pushing a red branch.
 2. Commit any refinements (start the message with `${LABEL_PREFIX}: `) and
    `git push`. If you changed nothing, push nothing.
-3. Remove the review label so the PR now awaits a human merge:
+3. Mark the PR ready for review and remove the review label in the same
+   step — the draft-to-ready flip is the operator-visible signal that review
+   cleared it, so the PR now awaits a human merge:
+   `gh pr ready <pr>` then
    `gh issue edit <n> --remove-label "${LABEL_PREFIX}:review"`.
    Never merge the PR and never close the issue — merging is a human's call.
    End with `LOOP_STATUS: DONE — PR #<pr> refined and pushed` if you pushed
@@ -89,10 +92,13 @@ trips, so whoever reads the bounce sees the tradeoff, not a bare rejection.
    if it was already clean and you changed nothing.
 
 **If the change is inadequate** (wrong, incomplete, or unsafe to merge): bounce
-it back to the implement phase. Every bounce-back comment you write must begin
-with a fixed, greppable marker so a later tick can count bounce-backs exactly.
-The marker is `${LABEL_PREFIX}-BOUNCE:` — the configured label prefix followed
-by `-BOUNCE:` — and it must be the very first characters of the comment body.
+it back to the implement phase. Never run `gh pr ready` on this path — the PR
+stays a draft, whether this is a bounce-back or a terminal hand-off, since the
+loop still owns it and no review has cleared it yet. Every bounce-back comment
+you write must begin with a fixed, greppable marker so a later tick can count
+bounce-backs exactly. The marker is `${LABEL_PREFIX}-BOUNCE:` — the configured
+label prefix followed by `-BOUNCE:` — and it must be the very first characters
+of the comment body.
 
 First **count the prior bounce-backs**: the number of comments already on this
 issue whose body begins with that marker. Count only marked comments — never the

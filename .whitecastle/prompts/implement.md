@@ -94,9 +94,11 @@ and never open a PR you are not confident in.
    not run `gh pr create`: the same head branch cannot carry a second open PR,
    and opening one anyway is exactly the competing-PR bug this check exists to
    prevent. Otherwise (a fresh branch with no existing PR), open one against
-   the target repo's default branch. Put `Closes #<n>` in the body so merging
-   the PR closes the issue. Pass the title and body literally, for example:
-   `gh pr create --title "$TITLE" --body "$BODY"`.
+   the target repo's default branch **as a draft** — the loop still owns it,
+   and only the review phase's clear step marks it ready for a human. Put
+   `Closes #<n>` in the body so merging the PR closes the issue. Pass the
+   title and body literally, for example:
+   `gh pr create --draft --title "$TITLE" --body "$BODY"`.
 3. Hand the issue to the review phase: relabel it from `${LABEL_PREFIX}:implement`
    to `${LABEL_PREFIX}:review`, then comment the PR number on the issue so the
    reviewer can find it — for example:

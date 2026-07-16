@@ -44,6 +44,13 @@ comment explaining what must change.
 An issue that bounces twice goes to `AFK:blocked` instead of ping-ponging.
 Merging is always yours; the loop never merges.
 
+The implement phase always opens its PR as a **draft** — the loop still owns
+it. The review phase flips it to **ready for review** in the same step that
+clears the review label; a bounce leaves it a draft. So a non-draft loop PR
+in your PR list means review has cleared it for your merge, while a draft PR
+means the loop (or a pending review) still owns it — no need to open each PR
+to tell "just opened" from "cleared" apart.
+
 A phase with an empty queue logs `IDLE` and wakes nothing — no clone, no
 sandbox, no agent, no tokens.
 
