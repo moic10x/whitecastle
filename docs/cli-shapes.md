@@ -17,37 +17,91 @@ is only observable from a live run it is called out explicitly below.
 
 | CLI | Version | How obtained (read-only) |
 | --- | --- | --- |
-| `codex` | `codex-cli 0.132.0` | `codex --version` |
+| `codex` | `codex-cli 0.142.4` | observed live during the pong-game E2E QA run (2026-07-15, issue #21) |
 | `claude` | `2.1.209 (Claude Code)` | `claude --version` |
 | `sbx` | `sbx version v0.35.0` | `sbx version` |
 
-Verified on macOS (darwin) on 2026-07-14.
+Verified on macOS (darwin) on 2026-07-14. `codex` bumped to 0.142.4 on
+2026-07-15 (issue #21): 0.142.x changed the text-mode token-usage summary — see
+the codex token-reporting section below. The argv shapes above (`codex exec
+[OPTIONS] [PROMPT]`) were unaffected.
 
 ## `sbx` — sandbox lifecycle
 
-### `sbx run` (re-attach) — engine dispatch
-
-Verified usage (`sbx run --help`):
-
-```
-sbx run [flags] [AGENT] [PATH...] [-- AGENT_ARGS...]
-```
-
-- **Re-attach by name**: `sbx run --name <name>` — the agent positional is
-  optional and is read from the sandbox's spec (baked in at create time). The
-  engine never re-passes the agent; the sandbox already knows it.
-- **Agent arguments** go **after the `--` separator** and are handed verbatim to
-  the agent CLI inside the container.
-- `--name` is a real flag on `sbx run` (`--name string`).
+### `sbx exec` (non-interactive dispatch) — engine dispatch
 
 Engine call (`loop.sh`):
 
 ```
-sbx run --name "$sandbox_name" -- "${agent_argv[@]}"
+sbx exec "$sandbox_name" "$agent" "${agent_argv[@]}"
 ```
 
-This matches the verified re-attach shape exactly: name flag, `--`, then the
-per-agent argv built by `wc_agent`.
+- **Non-interactive by design**: `sbx exec <sandbox> <cmd> [args...]` starts a
+  stopped sandbox, runs the command with argv passed verbatim, and captures its
+  stdout cleanly — the shape the engine and the clock need, since both invoke it
+  headless with stdout piped to a transcript file.
+- **The agent binary is named explicitly** as the first positional (`$agent`,
+  `claude` or `codex`). Unlike `sbx run`, `exec` does **not** read the sandbox's
+  baked agent from the spec, so the engine passes it.
+- **No `--` separator and no `--name` flag**: the sandbox is a plain positional,
+  and the command + its args follow directly.
+
+#### Why not `sbx run` (issue #16 — the shape that failed headless)
+
+The v1 build dispatched via `sbx run --name "$sandbox_name" -- "${agent_argv[@]}"`,
+believing it the verified re-attach shape. `sbx run` is a **pty-oriented attach**:
+run headless with stdout piped (exactly how the engine and launchd invoke it) it
+emits terminal escape sequences and dies with:
+
+```
+ERROR: inspect exec: context deadline exceeded
+```
+
+The agent exits 1, the transcript is empty, and the tick ends
+`BLOCKED — implement via codex (agent exit 1)`. Reproduced on sbx v0.35.0 with
+both warm and cold sandboxes during the pong-game E2E QA run (2026-07-15).
+
+The original `sbx run --help` verification was **read-only** — `sbx run --name
+<sbx> -- --version` (fast, no agent session) succeeds, which is how the shape
+appeared confirmed. The failure only surfaces on a **real agent invocation with
+piped output**, which this document explicitly scoped out ("a live agent run … is
+out of bounds"). `sbx exec` is the correct non-interactive primitive and is what
+the engine now uses.
+
+#### Re-verification note (issue #16)
+
+The `sbx` dispatch shape must **no longer be verified read-only alone**. Because
+the `run`-vs-`exec` failure is invisible to `--help`/`--version` probes and only
+appears on a live headless agent session, the next verification pass must include
+**at least one live headless dispatch per agent** (`sbx exec <sbx> claude …` and
+`sbx exec <sbx> codex …` with piped stdout, transcript captured) to confirm the
+shape end-to-end. The proven-good dispatch was exercised live on
+moic10x/pong-game@dc363b1: codex ran 3 implement ticks and claude 3 review ticks
+to completion, full multi-minute transcripts captured.
+
+### `sbx exec` — wizard/doctor sandbox probes (issue #17)
+
+The setup wizard's `login_and_verify` and the doctor probe each sandbox from
+outside to confirm the agent credential file and `gh` auth are present. These
+probes MUST use `sbx exec`, **not** `sbx run`:
+
+```
+sbx exec "$sbx_name" sh -c "test -f $cred"
+sbx exec "$sbx_name" gh auth status
+```
+
+- `sbx exec <sandbox> <cmd> [args...]` names the command to run explicitly and
+  runs it non-interactively inside the sandbox, propagating its exit code.
+- **Why not `sbx run --name X -- <cmd>`**: on `sbx` v0.35.0 everything after the
+  `--` in `sbx run` is argv for the sandbox's **baked agent CLI**, not a command
+  to execute. So `sbx run --name X -- gh auth status` runs `codex gh auth status`
+  (the agent chokes on the unknown args and exits non-zero), never `gh`. The
+  probes therefore FAILED unconditionally — even on a healthy install — reporting
+  a logged-in sandbox as not authenticated. Found in the pong-game E2E QA run
+  (2026-07-15); the `sbx exec` form was confirmed against the same sandbox
+  seconds apart (creds ok, gh ok). Unlike `sbx run`, `sbx exec` takes the
+  sandbox as a **positional** and needs the command named explicitly (it does
+  not fall back to the baked agent).
 
 ### `sbx stop` — engine pre-clone cleanup
 
@@ -71,6 +125,24 @@ sbx stop "$sandbox_name"
 Verified usage (`sbx create --help`): `sbx create [flags] AGENT PATH [PATH...]`,
 with `--name` a real flag. The wizard's `sbx create --name "$sbx_name" "$agent"
 "$tick"` (flags before the `AGENT PATH` positionals) matches.
+
+The wizard's `create_sandbox` calls `sbx ls` (below) FIRST: an existing sandbox
+of this name is a clean reuse, so the create is skipped. Only when the name is
+absent is `sbx create` run — and any non-zero from it is then a **real** failure
+(e.g. a registry-auth error pulling the template), surfaced with sbx's own stderr
+and fatal to the wizard, never masked as "sandbox may already exist" (issue #22).
+
+### `sbx ls` — wizard existence probe (setup.sh)
+
+Lists existing sandboxes; the wizard uses it only to decide whether a named loop
+sandbox already exists before creating one. `create_sandbox` reads its output and
+matches the sandbox name as a whole whitespace-delimited field (splitting each
+line with `read -ra`, not a `grep` pipe, so `pipefail` is never tripped by
+`sbx ls` closing the pipe early). Field-splitting keeps the probe agnostic to the
+exact column layout of `sbx ls` output while refusing a prefix collision — a
+name like `${sbx_name}-old` shares a prefix but is never the same field, so it
+does not read as reuse. A non-zero `sbx ls` (or absent name) simply falls through
+to the create attempt.
 
 ### `sbx daemon status` — wizard/doctor readiness gate (issue #14)
 
@@ -118,6 +190,70 @@ shows `status` exits 0 while reporting a not-running state, the probe must switc
 to parsing `Status:` or to `sbx diagnose`. Flagged here per the verified-never-
 guessed rule.
 
+### `sbx diagnose` — wizard/doctor registry-auth probe (issue #23)
+
+A green `sbx daemon status` is necessary but **not** sufficient for the wizard:
+`sbx create` must PULL `docker/sandbox-templates:*` from the image registry, and
+on macOS that pull authenticates through the keychain credential helper
+(`credsStore: desktop`). A non-interactive or SSH session cannot reach the
+keychain ("cannot prompt the user for password"), so `sbx create` is doomed
+while `sbx daemon status` still reports the daemon running (this is the masked
+failure behind issue #22, found in the pong-game E2E QA run). `sbx diagnose`
+surfaces the wall as an **Authentication warning**, so `check_prereqs` and the
+doctor run it (`sbx_registry_auth_ok` in `setup.sh`) as a second sbx gate and
+stop a doomed install up front, honoring the wizard's "nothing is changed until
+these pass" contract.
+
+`sbx diagnose` subcommand exists on sbx v0.35.0 (`sbx --help` lists `diagnose`);
+its job is exactly a health/readiness report across daemon, registry auth, and
+templates.
+
+**Failing shape — NOT verified read-only.** The exact wording and exit code of
+the authentication warning are only observable from a **live broken-auth run**
+(a machine where the keychain helper is unreachable), which read-only
+verification cannot reproduce. Two facts drive the probe design:
+
+- diagnose treats the auth problem as a **warning**, so it may exit **0** even
+  when the pull will fail — the probe therefore **scans diagnose output**, not
+  its exit code.
+- the probe flags a problem when a line pairs an authentication token with a
+  problem word (`warn`/`fail`/`error`/`unavailable`/`denied`/`cannot`/…),
+  case-insensitive; a healthy `Authentication: ok` line has no problem word and
+  does not trip it. This is a **tolerant heuristic** pending live verification of
+  the failing wording — flagged here per the verified-never-guessed rule. If a
+  live run shows diagnose exits non-zero on auth failure, the probe can be
+  tightened to also consult the exit code.
+
+### `sbx cp` + credential seeding — the uid/chown pitfall (issue #23)
+
+The wizard seeds each sandbox's credentials via the **interactive login flow**
+(`sbx run … --` → the operator runs `gh auth login` and the agent login *inside*
+the container), which writes files already owned by the container's `agent`
+user. That double interactive login is the most friction-heavy onboarding step,
+so a scripted alternative — copying host credentials in with `sbx cp` — is
+tempting. **It has a uid trap: files placed with `sbx cp` land owned by the host
+uid** (e.g. `501:dialout`), **not** the container's `agent` user, so the agent
+process cannot read them. `gh` inside the box then fails with `permission
+denied` on `hosts.yml`, and the agent CLI likewise cannot read its credential
+file — a failure that looks like "not logged in" even though the bytes are
+present.
+
+Any documented or scripted `sbx cp`-based seeding **must** fix ownership
+afterward, per copied path:
+
+```
+sbx cp <host-path> <sbx>:<container-path>
+sbx exec -u root <sbx> chown -R agent <container-path>
+```
+
+Until such a scripted path is verified end-to-end (chown included), the wizard's
+interactive per-sandbox login remains the only supported seeding method; it
+avoids the pitfall because the credentials are written by `agent` in the first
+place. The engine drives sandboxes only with `sbx exec <sandbox> <agent>
+<argv>` (non-interactive dispatch, above) and `sbx stop`; `sbx run --name … --`
+remains only as the operator's interactive attach shape for that login flow. The
+engine never uses `sbx cp`.
+
 ## `claude` — implement phase (headless)
 
 Verified usage (`claude --help`):
@@ -134,7 +270,7 @@ claude [options] [command] [prompt]
 - `--output-format <format>` — `text` (default), `json`, or `stream-json`; only
   applies with `--print`.
 
-Engine argv (`wc_agent claude argv`, everything after `sbx run … --`):
+Engine argv (`wc_agent claude argv`, everything after `sbx exec <sbx> claude`):
 
 ```
 -p "<prompt>" --dangerously-skip-permissions [--model "<model>"]
@@ -175,7 +311,7 @@ codex exec [OPTIONS] [PROMPT]
   environments that are externally sandboxed" (which is exactly the loop sandbox).
 - `--json` — "Print events to stdout as JSONL" (machine-readable token events).
 
-Engine argv (`wc_agent codex argv`, everything after `sbx run … --`):
+Engine argv (`wc_agent codex argv`, everything after `sbx exec <sbx> codex`):
 
 ```
 exec --dangerously-bypass-approvals-and-sandbox [-m "<model>"] "<prompt>"
@@ -191,7 +327,33 @@ the verified `codex exec [OPTIONS] [PROMPT]` shape. The v1 build appended `-m`
 `codex exec` surfaces token usage two ways: a human-readable end-of-run summary
 in default text output, and structured JSONL token events under `--json`. The
 engine runs codex in default text mode and best-effort greps the summary for a
-`tokens used … <n>` figure (`wc_agent codex tokens`), taking the last match.
+`tokens used` figure (`wc_agent codex tokens`), taking the last match.
+
+**Summary shape changed in 0.142.x (issue #21).** The two observed text-mode
+shapes are:
+
+```
+tokens used: 12345          # codex-cli 0.132.0 — figure on the same line
+```
+
+```
+tokens used                 # codex-cli 0.142.x — figure on the NEXT line,
+31,698                      #   comma-grouped (thousands separators)
+```
+
+The 0.132.0-era grep (`tokens used[^0-9]*[0-9]+`, same-line only) never matched
+the 0.142.x shape, so every codex tick silently logged `LOOP_TOKENS: UNKNOWN`
+(observed across four real ticks: 31,698 / 39,250 / 10,798 / 72,983). The parser
+now matches the label line **plus the line after it** and takes the last numeric
+run, tolerating thousands separators and stripping them:
+
+```
+grep -A1 -Ei 'tokens used' "$1" | grep -Eo '[0-9][0-9,]*' | tail -n 1 | tr -d ,
+```
+
+This is tolerant of **both** the old same-line and the new next-line
+comma-grouped shapes; both are covered by regression tests in
+`tests/test_invocation.sh`.
 
 The exact literal wording of codex's text-mode usage summary is only observable
 from a **live** `codex exec` run (auth + token spend), which read-only

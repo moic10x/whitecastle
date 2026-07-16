@@ -109,6 +109,18 @@ wc_stub_exit() {
   printf '%s' "$2" >"$WC_STUB_CTL/$1.exit"
 }
 
+# wc_stub_stdout_sub <tool> <subcommand>  (content read from stdin)  — scripted
+# stdout for ONE subcommand (keyed on the first arg), wins over the tool-wide out.
+wc_stub_stdout_sub() {
+  cat >"$WC_STUB_CTL/$1.$2.out"
+}
+
+# wc_stub_exit_sub <tool> <subcommand> <code>  — exit code for ONE subcommand
+# only, so e.g. `sbx create` can fail while `sbx daemon status`/`sbx ls` succeed.
+wc_stub_exit_sub() {
+  printf '%s' "$3" >"$WC_STUB_CTL/$1.$2.exit"
+}
+
 # Print the raw stub journal.
 wc_journal() {
   cat "$WC_JOURNAL"

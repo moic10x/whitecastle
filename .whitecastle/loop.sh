@@ -205,7 +205,15 @@ run_phase() {
 
   if [ "$gh_rc" -ne 0 ]; then
     echo "queue query failed: gh exited $gh_rc" >>"$log"
-    log_status BLOCKED "queue query failed (gh exit $gh_rc) — check gh auth"
+    # Exit 127 is command-not-found, not an auth failure: gh is missing from PATH
+    # — the classic launchd symptom where the clock runs with a bare system PATH
+    # that omits Homebrew. Point at the environment, not gh auth.
+    if [ "$gh_rc" -eq 127 ]; then
+      gate_hint="gh not found; check the clock's PATH"
+    else
+      gate_hint="check gh auth"
+    fi
+    log_status BLOCKED "queue query failed (gh exit $gh_rc) — $gate_hint"
     return 0
   fi
 
@@ -258,10 +266,33 @@ run_phase() {
 
   # A clone of the base points origin at the base clone; re-point it at the real
   # repo so the agent's push/gh inside the sandbox reach the true remote.
+  #
+  # ensure_base_clone's fetch refreshes only the base clone's remote-tracking
+  # refs — its local default branch stays frozen at base-creation time — so this
+  # clone checks out that stale branch and inherits a stale origin/<branch> too.
+  # Bring the tick current against the REAL remote before dispatch, so the agent's
+  # preflight/dependency assessment runs on today's <branch> rather than a tree
+  # frozen at install time (issue #19). Freshness must not depend on the agent
+  # later running its own `git fetch`. A fetch failure — or a fetch that leaves
+  # no origin/<branch> to reset to — degrades to the base's state (as
+  # ensure_base_clone does) rather than aborting the tick.
   {
     git clone "$base_clone" "$tick_path"
     git -C "$tick_path" remote set-url origin "$repo_url"
-    echo "fresh clone ready at $tick_path (origin=$repo_url)"
+    tick_branch="$(git -C "$tick_path" symbolic-ref --short HEAD)"
+    # The hard reset only runs when the fetch SUCCEEDED and origin/<branch>
+    # actually exists: after a failed fetch the ref is just the base's frozen
+    # state (resetting to it changes nothing), and a missing remote-tracking
+    # ref — e.g. the remote's default branch renamed away and pruned — would
+    # kill the tick under set -e mid-log, with no LOOP_STATUS tail.
+    if ! git -C "$tick_path" fetch origin; then
+      echo "tick fetch failed (continuing with base clone state)"
+    elif ! git -C "$tick_path" rev-parse --verify --quiet "origin/$tick_branch" >/dev/null; then
+      echo "origin/$tick_branch not found after fetch (continuing with base clone state)"
+    else
+      git -C "$tick_path" reset --hard "origin/$tick_branch"
+    fi
+    echo "fresh clone ready at $tick_path (origin=$repo_url, branch $tick_branch)"
   } >>"$log" 2>&1
 
   # --- render this phase's prompt fresh at tick time ------------------------
@@ -297,19 +328,23 @@ run_phase() {
   fi
   agent_argv=("${WC_AGENT_ARGV[@]}")
 
-  # --- run the agent, re-attached to the phase's named sandbox --------------
-  # `sbx run --name <sandbox> -- <agent argv>` is the verified re-attach shape
-  # (docs/cli-shapes.md in the White Castle source repo): the agent is read from
-  # the sandbox spec, so only --name
-  # and the post-`--` agent argv are passed. The transcript is captured to a
-  # sidecar (never folded into the log) so the agent's own LOOP_STATUS lines
-  # cannot be confused with the engine's single terminal one. The agent's exit
-  # code is recorded but never decides the tick: the outcome comes from the
-  # transcript tail.
+  # --- run the agent in the phase's named sandbox ---------------------------
+  # `sbx exec <sandbox> <agent> <agent argv>` is the non-interactive dispatch
+  # shape (docs/cli-shapes.md in the White Castle source repo). `sbx run --name
+  # … --` is a pty-oriented *attach*: run headless with stdout piped (exactly how
+  # the engine and the clock invoke it) it swallows the agent's output and dies
+  # with "inspect exec: context deadline exceeded" (issue #16). `sbx exec` is the
+  # non-interactive primitive — it starts a stopped sandbox, passes argv verbatim,
+  # and captures stdout cleanly. Unlike `run`, `exec` does not read the sandbox's
+  # baked agent, so the agent binary ($agent, claude or codex) is named explicitly
+  # as the first positional. The transcript is captured to a sidecar (never folded
+  # into the log) so the agent's own LOOP_STATUS lines cannot be confused with the
+  # engine's single terminal one. The agent's exit code is recorded but never
+  # decides the tick: the outcome comes from the transcript tail.
   transcript="${log%.log}.transcript"
   echo "running $agent in sandbox $sandbox_name (transcript: $transcript)" >>"$log"
   set +e
-  sbx run --name "$sandbox_name" -- "${agent_argv[@]}" >"$transcript" 2>&1
+  sbx exec "$sandbox_name" "$agent" "${agent_argv[@]}" >"$transcript" 2>&1
   agent_rc=$?
   set -e
   echo "agent ($agent) exited $agent_rc" >>"$log"

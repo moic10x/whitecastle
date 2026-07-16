@@ -57,7 +57,14 @@ decisions are recorded in [docs/adr/](docs/adr/).
   routine alternative, or you can fire `loop.sh` manually)
 - `sbx` — Docker Sandboxes, the CLI the agents run in (Docker Desktop is **not**
   required; sbx runs its own daemon — on macOS each sandbox is a microVM). The
-  wizard gates on `sbx daemon status`, not a host Docker daemon.
+  wizard gates on `sbx daemon status` **and** a registry-auth probe (`sbx
+  diagnose`), not a host Docker daemon.
+- **A logged-in desktop session** — run the wizard from the Mac's own graphical
+  session, **not** over plain SSH or headless automation. `sbx create` and `sbx
+  login` need the interactive keychain: pulling the sandbox templates
+  authenticates through the macOS keychain credential helper, which cannot
+  prompt for a password from a non-interactive session, so a headless run fails
+  even when the daemon is healthy. The prereq gate now catches this up front.
 - `gh`, authenticated on the host for your target repo
 - `git` and `envsubst`
 - The agent CLIs you configure per phase: `claude` and/or `codex`

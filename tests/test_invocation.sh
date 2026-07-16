@@ -99,6 +99,32 @@ tc_render_bounce_marker_tracks_custom_prefix() {
   assert_not_contains "$j" "AFK-BOUNCE:" "default marker gone when prefix overridden"
 }
 
+# Regression (issue #20): the implement prompt's BLOCKED path, once it has selected
+# an issue, must hand that issue off to a human by relabeling it to
+# `${LABEL_PREFIX}:blocked` — mirroring the review phase's two-strike terminal
+# hand-off. Without it a dependency-blocked issue keeps its `:implement` label,
+# gets re-picked as the oldest in queue every trigger, and re-blocks forever. The
+# rendered implement prompt (journaled as the agent argv) must name the blocked
+# label; the pre-fix prompt never referenced it.
+tc_render_implement_blocked_hands_off_to_blocked_label() {
+  prime_dispatch implement "LOOP_STATUS: BLOCKED — dependency"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "AFK:blocked" "implement prompt relabels a blocked issue to \${LABEL_PREFIX}:blocked"
+}
+
+# Proof the blocked hand-off label derives from config, not a hardcode: a custom
+# label prefix produces a correspondingly custom blocked label in the rendered
+# implement prompt.
+tc_render_implement_blocked_label_tracks_custom_prefix() {
+  prime_dispatch implement "LOOP_STATUS: BLOCKED — dependency"
+  wc_set_config LABEL_PREFIX "ZZ"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_not_contains "$j" "AFK:blocked" "default blocked label gone when prefix overridden"
+  assert_contains "$j" "ZZ:blocked" "blocked hand-off label tracks custom \${LABEL_PREFIX}"
+}
+
 # A missing template blocks the tick instead of dispatching a blank prompt.
 # Exercised by running a copy of loop.sh whose sibling prompts/ dir is absent
 # (rendering resolves the template relative to loop.sh's own directory).
@@ -115,7 +141,7 @@ tc_missing_template_blocks() {
   log="$(phase_log implement)"
   assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: BLOCKED"
   assert_contains "$(cat "$log")" "template missing"
-  assert_not_contains "$(wc_journal)" "sbx run" "no agent runs without a prompt"
+  assert_not_contains "$(wc_journal)" "sbx exec" "no agent runs without a prompt"
 }
 
 # ============================================================================
@@ -127,7 +153,7 @@ tc_implement_invokes_claude_headless() {
   prime_dispatch implement "LOOP_STATUS: DONE"
   run_loop implement >/dev/null 2>&1
   j="$(wc_journal)"
-  assert_contains "$j" "sbx run --name testrepo-afk-implement -- -p" "claude -p via sbx run"
+  assert_contains "$j" "sbx exec testrepo-afk-implement claude -p" "claude -p via sbx exec"
   assert_contains "$j" "--dangerously-skip-permissions" "claude headless flag"
 }
 
@@ -136,8 +162,27 @@ tc_review_invokes_codex_exec() {
   prime_dispatch review "LOOP_STATUS: CLEAN"
   run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
-  assert_contains "$j" "sbx run --name testrepo-afk-review -- exec" "codex exec via sbx run"
+  assert_contains "$j" "sbx exec testrepo-afk-review codex exec" "codex exec via sbx exec"
   assert_contains "$j" "--dangerously-bypass-approvals-and-sandbox" "codex headless flag"
+}
+
+# Regression (issue #16): the engine dispatches via `sbx exec <sandbox> <agent>
+# …`, the non-interactive primitive — NEVER `sbx run --name … --`, the pty-
+# oriented attach that swallows agent output and dies "inspect exec: context
+# deadline exceeded" when run headless with stdout piped (as the engine and clock
+# always do). The agent binary must be named explicitly as the first positional,
+# because `sbx exec` (unlike `run`) does not read the sandbox's baked agent. This
+# fails on main's `sbx run --name … --` dispatch and passes with the fix.
+tc_dispatch_uses_sbx_exec_not_run() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "sbx exec testrepo-afk-implement claude" \
+    "dispatch names the agent binary explicitly after the sandbox positional"
+  assert_not_contains "$j" "sbx run" \
+    "the headless-hostile 'sbx run' attach is never used for dispatch"
+  assert_not_contains "$j" "--name" \
+    "sbx exec takes the sandbox as a plain positional, not a --name flag"
 }
 
 # A per-phase model pin adds a model flag; no pin omits it.
@@ -178,7 +223,7 @@ tc_unknown_agent_blocks_the_tick() {
   assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: BLOCKED"
   assert_contains "$(tail -n 1 "$log")" "unknown agent" "names the offending agent"
   assert_one_loop_status "$log"
-  assert_not_contains "$(wc_journal)" "sbx run" "an unknown agent is never dispatched"
+  assert_not_contains "$(wc_journal)" "sbx exec" "an unknown agent is never dispatched"
 }
 
 # The agent runs against the freshly prepared clone (dispatch follows the clone).
@@ -237,11 +282,23 @@ tc_transcript_saved_to_sidecar() {
 # LOOP_TOKENS (best-effort, per-CLI)
 # ============================================================================
 
-# codex reports a "tokens used" summary -> extracted.
+# codex reports a "tokens used" summary -> extracted. Old same-line shape
+# (codex-cli 0.132.0, "tokens used: 12345").
 tc_tokens_codex_scripted() {
   prime_dispatch review $'work\ntokens used: 12345\nLOOP_STATUS: CLEAN'
   run_loop review >/dev/null 2>&1
   assert_contains "$(cat "$(phase_log review)")" "LOOP_TOKENS: 12345"
+}
+
+# codex-cli 0.142.x moved the figure to the NEXT line, comma-separated
+# (issue #21). The parser must tolerate this next-line comma-grouped shape and
+# strip the thousands separators.
+tc_tokens_codex_next_line_comma() {
+  prime_dispatch review $'work\ntokens used\n31,698\nLOOP_STATUS: CLEAN'
+  run_loop review >/dev/null 2>&1
+  log="$(cat "$(phase_log review)")"
+  assert_contains "$log" "LOOP_TOKENS: 31698" "next-line comma-grouped figure parsed, commas stripped"
+  assert_not_contains "$log" "LOOP_TOKENS: UNKNOWN" "the new codex shape must not read as UNKNOWN"
 }
 
 # claude reports usage as JSON fields -> extracted.
@@ -296,7 +353,7 @@ tc_gated_idle_has_no_token_line() {
   log="$(cat "$(phase_log implement)")"
   assert_contains "$log" "LOOP_STATUS: IDLE"
   assert_not_contains "$log" "LOOP_TOKENS" "gated-idle carries no token line"
-  assert_not_contains "$(wc_journal)" "sbx run" "gated-idle runs no agent"
+  assert_not_contains "$(wc_journal)" "sbx exec" "gated-idle runs no agent"
 }
 
 # A gate failure blocks with no agent and no token line.

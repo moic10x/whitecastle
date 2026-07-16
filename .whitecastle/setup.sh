@@ -121,6 +121,31 @@ pause() {
 # Wizard
 # =============================================================================
 
+# Registry-auth readiness probe (issue #23), shared by the wizard's check_prereqs
+# and the doctor. A healthy sbx daemon is necessary but NOT sufficient: `sbx
+# create` must PULL docker/sandbox-templates:* from the image registry, and on
+# macOS that pull authenticates through the keychain credential helper
+# (credsStore: desktop), which a non-interactive/SSH session cannot reach
+# ("cannot prompt the user for password"). `sbx daemon status` stays green while
+# `sbx create` is doomed (issue #23; the masked failure behind #22). `sbx
+# diagnose` surfaces the wall as an Authentication warning but still exits 0, so
+# we scan its output rather than trust the exit code: return non-zero when a
+# problem word appears in the authentication vicinity — on an auth-keyword line
+# itself OR within the two lines after one, because the warning may split across
+# lines (an "Authentication" header with the detail underneath). The match is a
+# tolerant heuristic — the exact failing wording is only observable from a live
+# broken-auth run (see docs/cli-shapes.md) — and a healthy "Authentication: ok"
+# line, having no problem word on it or near it, does not trip it.
+sbx_registry_auth_ok() {
+  auth_problem_words='warn|fail|error|unavailable|denied|cannot|missing|invalid'
+  auth_diag_out="$(sbx diagnose 2>&1 || true)"
+  # grep -A2 keeps each auth-keyword line plus a bounded window after it (the
+  # auth line itself stays in, covering the single-line pairing in either
+  # order); -A is not strict POSIX but is supported by both BSD and GNU grep.
+  ! printf '%s\n' "$auth_diag_out" | grep -iE -A2 'auth' \
+    | grep -qiE "$auth_problem_words"
+}
+
 check_prereqs() {
   ok=1
   # Gate on sbx's OWN daemon, never a host Docker daemon. sbx (Docker Sandboxes)
@@ -133,11 +158,19 @@ check_prereqs() {
   if ! have sbx; then
     warn "  FAIL sbx not found on PATH (install Docker Sandboxes: https://docs.docker.com/ai/sandboxes/)"
     ok=0
-  elif sbx daemon status >/dev/null 2>&1; then
-    say "  ok   sbx daemon ready"
-  else
+  elif ! sbx daemon status >/dev/null 2>&1; then
     warn "  FAIL sbx daemon not ready (start it with: sbx daemon start)"
     ok=0
+  else
+    say "  ok   sbx daemon ready"
+    # Daemon-ready is not the same as create-ready: probe registry auth so a pull
+    # the keychain can't satisfy fails HERE, up front, not opaquely at sbx create.
+    if sbx_registry_auth_ok; then
+      say "  ok   sbx registry auth ready"
+    else
+      warn "  FAIL sbx registry auth — 'sbx create' cannot pull docker/sandbox-templates:* (on macOS registry auth uses the keychain credential helper, which needs a logged-in desktop session, not SSH/headless). Diagnose with: sbx diagnose"
+      ok=0
+    fi
   fi
   if have gh && gh auth status >/dev/null 2>&1; then
     say "  ok   gh authenticated on host"
@@ -296,10 +329,43 @@ create_sandbox() {
   agent="$(agent_for "$phase")"
   tick="$(tick_path_for "$phase")"
   say "  sandbox $sbx_name ($agent, bound to $tick)"
-  if sbx create --name "$sbx_name" "$agent" "$tick" >/dev/null 2>&1; then
+
+  # Disambiguate "already exists" from a real create failure (issue #22). A
+  # pre-existing sandbox of this name is a clean reuse, so ask `sbx ls` FIRST —
+  # that is the only benign non-create path. Match the name as a whole
+  # whitespace-delimited field, not a substring: a prefix collision (e.g. a
+  # stray `${sbx_name}-old`) must NOT read as reuse and silently skip the create.
+  # Field-splitting also stays agnostic to `sbx ls`'s column layout, and the
+  # `|| true` means pipefail can't be tripped by `sbx ls` closing early.
+  sbx_list="$(sbx ls 2>/dev/null || true)"
+  sbx_exists=0
+  while read -ra sbx_fields; do
+    # `${...[@]:-}` guards the empty-array case: under `set -u`, bash 3.2 (the
+    # macOS system bash) errors on `"${arr[@]}"` when arr is empty, which is the
+    # common fresh-install path where `sbx ls` lists nothing.
+    for sbx_field in "${sbx_fields[@]:-}"; do
+      if [ "$sbx_field" = "$sbx_name" ]; then
+        sbx_exists=1
+        break 2
+      fi
+    done
+  done <<<"$sbx_list"
+  if [ "$sbx_exists" -eq 1 ]; then
+    say "    exists (reusing)"
+    return 0
+  fi
+
+  # Not present: create it. Any failure now is FATAL — the login step is
+  # meaningless without a sandbox, and masking it as "may already exist" lets a
+  # sandbox-less install sail through logins, labels, and the clock. Surface
+  # sbx's own stderr and stop the wizard before the login step.
+  if create_out="$(sbx create --name "$sbx_name" "$agent" "$tick" 2>&1)"; then
     say "    created"
   else
-    warn "    sbx create returned non-zero (sandbox may already exist); continuing"
+    err "sbx create failed for $sbx_name — the sandbox was not created:"
+    [ -n "$create_out" ] && warn "$create_out"
+    err "the wizard cannot continue without this sandbox; fix the error above and re-run. No logins, labels, or clock were installed."
+    exit 1
   fi
 }
 
@@ -326,14 +392,18 @@ login_and_verify() {
   fi
 
   # Verify from outside: agent credentials present, and gh authenticated, both
-  # inside the sandbox container.
-  if sbx run --name "$sbx_name" -- sh -c "test -f $cred" >/dev/null 2>&1; then
+  # inside the sandbox container. Probes MUST use `sbx exec`, not `sbx run`:
+  # `sbx run --name X -- <cmd>` hands <cmd> to the sandbox's baked agent CLI as
+  # argv (so the check ran the agent, not the probe, and could never pass).
+  # `sbx exec` is the non-interactive primitive — it names the command to run
+  # explicitly and captures its exit code.
+  if sbx exec "$sbx_name" sh -c "test -f $cred" >/dev/null 2>&1; then
     say "    ok   $agent credentials present in sandbox"
   else
     warn "    FAIL $agent not logged in inside $sbx_name"
     verify_problems=$((verify_problems + 1))
   fi
-  if sbx run --name "$sbx_name" -- gh auth status >/dev/null 2>&1; then
+  if sbx exec "$sbx_name" gh auth status >/dev/null 2>&1; then
     say "    ok   gh authenticated in sandbox"
   else
     warn "    FAIL gh not authenticated inside $sbx_name"
@@ -379,6 +449,13 @@ write_plist() {
     <dict>
         <key>WC_CONFIG</key>
         <string>$WC_CONFIG</string>
+        <!-- launchd jobs get a bare system PATH (/usr/bin:/bin:/usr/sbin:/sbin),
+             so Homebrew installs (gh/sbx/envsubst under /opt/homebrew/bin) resolve
+             to nothing and every scheduled tick BLOCKs with exit 127. Bake the
+             operator's PATH at install time so the clock sees the same tools the
+             wizard's prereq checks did. -->
+        <key>PATH</key>
+        <string>$PATH</string>
     </dict>
     <key>StartInterval</key>
     <integer>$cadence</integer>
@@ -565,6 +642,9 @@ doctor() {
   # sbx's own daemon, not a host Docker daemon (sbx does not require Docker
   # Desktop). Mirrors the wizard's check_prereqs readiness probe.
   doctor_check "sbx daemon ready" sbx daemon status
+  # Same registry-auth probe as the prereq gate: a green daemon can still be
+  # unable to pull sandbox templates (issue #23).
+  doctor_check "sbx registry auth ready" sbx_registry_auth_ok
   doctor_check "gh authenticated on host" gh auth status
   say ""
 
@@ -573,10 +653,13 @@ doctor() {
     sbx_name="$(sandbox_for "$phase")"
     agent="$(agent_for "$phase")"
     cred="$(wc_agent "$agent" credfile)"
+    # Probe with `sbx exec`, not `sbx run --name … --`: the latter hands its
+    # command to the sandbox's baked agent CLI as argv, so these checks would
+    # FAIL on a healthy install (see login_and_verify).
     doctor_check "$phase sandbox: $agent auth in $sbx_name" \
-      sbx run --name "$sbx_name" -- sh -c "test -f $cred"
+      sbx exec "$sbx_name" sh -c "test -f $cred"
     doctor_check "$phase sandbox: gh auth in $sbx_name" \
-      sbx run --name "$sbx_name" -- gh auth status
+      sbx exec "$sbx_name" gh auth status
   done
   say ""
 

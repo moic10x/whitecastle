@@ -68,6 +68,53 @@ tc_prereq_passes_without_docker() {
   assert_dir_exists "$(base_clone)/.git" "prereqs passed and the wizard built state"
 }
 
+# A healthy sbx daemon is necessary but NOT sufficient (issue #23): `sbx create`
+# must pull docker/sandbox-templates:* from the registry, and on macOS registry
+# auth goes through the keychain credential helper, unreachable from a
+# non-interactive/SSH session. `sbx daemon status` stays green while the pull is
+# doomed; `sbx diagnose` surfaces it as an Authentication warning. The prereq
+# gate runs that diagnose probe and must stop BEFORE any state is built.
+tc_prereq_registry_auth_wall_stops_before_mutations() {
+  # Daemon status still exits 0; diagnose reports the keychain/registry auth wall.
+  printf 'Daemon: running\nAuthentication: WARNING - cannot pull docker/sandbox-templates: credential helper unavailable (cannot prompt the user for password)\n' | wc_stub_stdout sbx
+  setup="$(install_with_fixture)"
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "a registry-auth wall must stop the wizard before mutations"
+  assert_contains "$(wc_journal)" "sbx diagnose" "prereqs run the sbx diagnose auth probe"
+  assert_contains "$out" "registry auth" "reports the registry-auth failure by name"
+  assert_no_dir "$(base_clone)" "no base clone when registry auth fails"
+  assert_no_dir "$(tickpath implement)" "no tick path when registry auth fails"
+  assert_not_contains "$(wc_journal)" "sbx create" "no sandbox when registry auth fails"
+  assert_not_contains "$(wc_journal)" "gh label create" "no labels when registry auth fails"
+  [ ! -f "$(plist)" ] || wc_fail "no clock when registry auth fails"
+}
+
+# Regression (issue #23 hardening): the diagnose warning may SPLIT across lines —
+# an "Authentication" header with the detail (and all the problem words) on the
+# next line. A same-line-only match would falsely pass this doomed install; the
+# probe must catch problem words within a bounded window after an auth-keyword
+# line and still stop the wizard before any state is built.
+tc_prereq_registry_auth_wall_multiline_warning_stops() {
+  # Header line mentions auth with no problem word; detail line carries the
+  # problem words with no auth token. No single line pairs the two.
+  printf 'Daemon: running\nAuthentication\n  WARNING: credential helper unavailable (cannot prompt the user for password)\n' | wc_stub_stdout sbx
+  setup="$(install_with_fixture)"
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "a multi-line auth warning must stop the wizard before mutations"
+  assert_contains "$(wc_journal)" "sbx diagnose" "prereqs run the sbx diagnose auth probe"
+  assert_contains "$out" "registry auth" "reports the registry-auth failure by name"
+  assert_no_dir "$(base_clone)" "no base clone when registry auth fails"
+  assert_not_contains "$(wc_journal)" "sbx create" "no sandbox when registry auth fails"
+  assert_not_contains "$(wc_journal)" "gh label create" "no labels when registry auth fails"
+  [ ! -f "$(plist)" ] || wc_fail "no clock when registry auth fails"
+}
+
 tc_prereq_gh_unauth_stops_before_mutations() {
   wc_stub_exit gh 1
   setup="$(install_with_fixture)"
@@ -121,17 +168,78 @@ tc_wizard_creates_two_phase_named_sandboxes_at_tick_paths() {
   assert_contains "$j" "sbx create --name testrepo-afk-review codex $(tickpath review)"
 }
 
+# A hard `sbx create` failure (e.g. a registry-auth error pulling the template)
+# must NOT be masked as "sandbox may already exist" (issue #22). `sbx ls` shows
+# the name absent, so the failure is real: surface sbx's stderr and STOP the
+# wizard before the login step — a login against a non-existent sandbox is
+# meaningless. No sandbox, so no logins, labels, or clock get installed.
+tc_wizard_hard_sbx_create_failure_stops_before_login() {
+  setup="$(install_with_fixture)"
+  # `sbx daemon status` and `sbx ls` stay healthy (so prereqs pass and the name
+  # reads as absent); only `sbx create` fails, emitting the real registry error.
+  printf 'ERROR: encode registry auth: registry credentials for "docker/sandbox-templates:codex-docker": cannot prompt the user for password\n' \
+    | wc_stub_stdout_sub sbx create
+  wc_stub_exit_sub sbx create 1
+
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  rc=$?
+  set -e
+
+  [ "$rc" -ne 0 ] || wc_fail "a hard sbx create failure must stop the wizard"
+  # sbx's own stderr is surfaced, not swallowed.
+  assert_contains "$out" "registry credentials" "surfaces sbx's real error"
+  assert_contains "$out" "sbx create failed" "names the create failure as fatal"
+  assert_not_contains "$out" "may already exist" "never masks the failure as already-exists"
+  # Checked `sbx ls` first, then attempted the create.
+  j="$(wc_journal)"
+  assert_contains "$j" "sbx ls" "checks for an existing sandbox first"
+  assert_contains "$j" "sbx create --name testrepo-afk-implement" "attempted the create"
+  # Stopped before the login step and everything after it.
+  assert_not_contains "$j" "sbx run --name testrepo-afk-implement --" "no login shell/verify after a failed create"
+  assert_not_contains "$j" "gh label create" "no labels after a failed create"
+  assert_not_contains "$j" "launchctl load" "no clock after a failed create"
+  [ ! -f "$(plist)" ] || wc_fail "no clock installed after a failed create"
+}
+
+# A sandbox that already exists is a clean reuse, not an error: `sbx ls` reports
+# the name, so the wizard skips `sbx create` entirely and proceeds (issue #22).
+tc_wizard_existing_sandbox_is_reused_not_recreated() {
+  setup="$(install_with_fixture)"
+  # `sbx ls` lists both loop sandboxes by name.
+  printf '%s\n%s\n' "$(sandbox implement)" "$(sandbox review)" | wc_stub_stdout_sub sbx ls
+
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+
+  j="$(wc_journal)"
+  assert_contains "$j" "sbx ls" "checks for an existing sandbox"
+  assert_contains "$out" "exists (reusing)" "reports the reuse as a positive ok path"
+  # Reuse is not a failure — the wizard proceeds all the way to the clock.
+  assert_file_exists "$(plist)" "existing sandboxes let the wizard reach the clock"
+  # LAST assertion must discriminate: the framework runs each tc_* as the tail of
+  # an `if out="$(... )"`, which disables set -e inside, so only the final command
+  # decides pass/fail. `assert_file_exists "$(plist)"` above is true on main too
+  # (main proceeds to the clock), so it cannot guard the reuse path. This does:
+  # main always calls `sbx create`, so this line fails there and passes here.
+  assert_not_contains "$j" "sbx create" "an existing sandbox is reused, never re-created"
+}
+
 tc_wizard_verifies_agent_and_gh_auth_from_outside() {
   setup="$(install_with_fixture)"
   WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
   j="$(wc_journal)"
+  # Probes run VIA `sbx exec`, never `sbx run --name … --` (issue #17): the
+  # `-- <cmd>` form hands <cmd> to the sandbox's baked agent as argv, so the
+  # check runs the agent instead of the probe and can never pass. `sbx exec`
+  # names the command to execute explicitly.
+  assert_not_contains "$j" "sbx run" "probes must not use sbx run (runs the baked agent)"
   # Agent auth is proven by probing each agent's credential file inside its box.
-  assert_contains "$j" "sbx run --name testrepo-afk-implement"
+  assert_contains "$j" "sbx exec testrepo-afk-implement sh -c" "implement cred probe via sbx exec"
   assert_contains "$j" ".claude/.credentials.json" "implement (claude) cred probe"
   assert_contains "$j" ".codex/auth.json" "review (codex) cred probe"
-  # gh auth is proven inside each sandbox too.
-  assert_contains "$j" "sbx run --name testrepo-afk-implement -- gh auth status"
-  assert_contains "$j" "sbx run --name testrepo-afk-review -- gh auth status"
+  # gh auth is proven inside each sandbox too, also via sbx exec.
+  assert_contains "$j" "sbx exec testrepo-afk-implement gh auth status"
+  assert_contains "$j" "sbx exec testrepo-afk-review gh auth status"
 }
 
 tc_wizard_creates_three_afk_labels() {
@@ -156,6 +264,19 @@ tc_wizard_installs_launchd_clock_pointing_at_engine() {
   # The clock is loaded via launchctl, and unload instructions are printed.
   assert_journal_contains "launchctl load $p"
   assert_contains "$out" "launchctl unload $p" "prints unload instructions"
+}
+
+# launchd fires user agents with a bare system PATH, so the plist must bake the
+# operator's PATH — the same one the wizard's prereq checks saw — or every
+# scheduled tick BLOCKs with gh/sbx/envsubst exit 127 (issue #18).
+tc_wizard_launchd_clock_bakes_operator_path() {
+  setup="$(install_with_fixture)"
+  # Append a sentinel dir so the stubs still shadow gh/sbx/launchctl during the
+  # wizard run, while proving the wizard copies the live PATH into the plist.
+  WC_ASSUME_YES=1 PATH="$PATH:/opt/wc-sentinel/bin" bash "$setup" >/dev/null 2>&1
+  content="$(cat "$(plist)")"
+  assert_contains "$content" "<key>PATH</key>" "plist declares a PATH env var"
+  assert_contains "$content" "/opt/wc-sentinel/bin" "plist bakes the operator's PATH"
 }
 
 tc_wizard_clock_cadence_is_configurable() {
@@ -229,7 +350,9 @@ tc_doctor_is_read_only_and_reports_last_status() {
   assert_contains "$j" "sbx daemon status" "checks the sbx daemon"
   assert_not_contains "$j" "docker info" "never probes a host Docker daemon"
   assert_contains "$j" "gh auth status" "checks host gh auth"
-  assert_contains "$j" "sbx run --name testrepo-afk-implement -- gh auth status" "checks gh in sandbox"
+  # Sandbox probes go through `sbx exec`, never `sbx run --name … --` (issue #17).
+  assert_not_contains "$j" "sbx run" "doctor probes must not use sbx run (runs the baked agent)"
+  assert_contains "$j" "sbx exec testrepo-afk-implement gh auth status" "checks gh in sandbox via sbx exec"
   assert_contains "$j" ".codex/auth.json" "checks review agent auth"
   assert_contains "$j" "launchctl list com.whitecastle.testrepo" "checks clock loaded"
 
@@ -255,6 +378,23 @@ tc_doctor_fails_when_sbx_daemon_down() {
   assert_contains "$out" "sbx daemon ready" "reports the failing sbx daemon check"
   assert_not_contains "$out" "Docker Desktop" "no wrong-daemon remedy"
   assert_contains "$out" "problem" "summarises problems"
+}
+
+# Doctor runs the same registry-auth probe as the prereq gate (issue #23): the
+# daemon can be green while `sbx create` is doomed by a keychain/registry auth
+# wall, so doctor probes `sbx diagnose` and fails (read-only) when it warns.
+tc_doctor_fails_when_registry_auth_wall() {
+  printf 'Authentication: WARNING - cannot pull docker/sandbox-templates: cannot prompt the user for password\n' | wc_stub_stdout sbx
+  setup="$(seed_doctor_state)"
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" doctor 2>&1)"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || wc_fail "doctor must fail on a registry-auth wall"
+  assert_contains "$(wc_journal)" "sbx diagnose" "doctor runs the sbx diagnose auth probe"
+  assert_contains "$out" "registry auth" "doctor reports the failing registry-auth check"
+  assert_not_contains "$(wc_journal)" "sbx create" "doctor mutates nothing"
+  assert_not_contains "$(wc_journal)" "gh label create" "doctor mutates nothing"
 }
 
 tc_doctor_reports_no_ticks_when_logs_absent() {

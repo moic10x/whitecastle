@@ -159,6 +159,26 @@ tc_gate_failure_is_blocked() {
   assert_no_dir "$(tickpath implement)" "a failed gate must not clone"
 }
 
+# gh exit 127 is command-not-found (the launchd bare-PATH symptom), not auth
+# loss: the BLOCKED detail must point at the environment/PATH, not "gh auth"
+# (issue #18).
+tc_gate_failure_127_points_at_path_not_auth() {
+  wc_stub_exit gh 127
+  run_loop implement >/dev/null 2>&1
+  log="$(phase_log implement)"
+  status_line="$(tail -n 1 "$log")"
+  assert_contains "$status_line" "LOOP_STATUS: BLOCKED"
+  assert_one_loop_status "$log"
+  # exit 127 is command-not-found, not auth loss: the hint must name the clock's
+  # PATH, never "check gh auth". Kept as the tc's final command so its verdict
+  # gates the test (the harness only fails a tc on its last command's status).
+  case "$status_line" in
+    *"check gh auth"*) wc_fail "exit 127 must not blame gh auth: [$status_line]" ;;
+    *PATH*) : ;;
+    *) wc_fail "exit 127 hint must name the clock's PATH: [$status_line]" ;;
+  esac
+}
+
 # --- per-phase lock ----------------------------------------------------------
 
 # A held lock (another tick running) makes this trigger skip cleanly: no log,
@@ -409,6 +429,86 @@ tc_base_clone_matching_origin_proceeds() {
   log="$(phase_log implement)"
   assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: DONE"
   assert_dir_exists "$(tickpath implement)/.git"
+}
+
+# --- tick clone freshness: never inherit the base clone's stale tree (#19) ----
+
+# ensure_base_clone's `git fetch` refreshes only the base clone's remote-tracking
+# refs; its local default branch stays frozen at base-creation time. A tick cloned
+# from that base would check out the stale branch AND inherit a stale
+# origin/<branch>, so the agent's preflight/dependency assessment runs against a
+# tree frozen at install time (the pong-game E2E symptom: an implement tick BLOCKED
+# an issue as missing an already-merged dependency). The engine must bring the
+# fresh tick clone current against the REAL remote before dispatch.
+tc_tick_clone_is_current_not_frozen_at_base_creation() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+
+  # A base clone that already exists, frozen at the remote's original state
+  # (README only) — its local main will NOT advance when ensure_base_clone fetches.
+  mkdir -p "$HOME/loops"
+  git clone -q "$url" "$HOME/loops/testrepo-base"
+
+  # The remote moves on AFTER the base clone was created: a later commit adds a
+  # dependency package, exactly like the merged PRs in the pong-game run.
+  work="$WC_ROOT/advance"
+  git clone -q "$url" "$work"
+  printf 'package\n' >"$work/DEPENDENCY.txt"
+  git -C "$work" -c user.email=harness@test -c user.name=harness add DEPENDENCY.txt
+  git -C "$work" -c user.email=harness@test -c user.name=harness commit -q -m "add dependency"
+  git -C "$work" -c user.email=harness@test -c user.name=harness push -q origin main
+  head_sha="$(git -C "$work" rev-parse HEAD)"
+
+  printf '1\n' | wc_stub_stdout gh
+  printf 'LOOP_STATUS: DONE\n' | wc_stub_stdout sbx
+
+  run_loop implement >/dev/null 2>&1
+
+  tick="$(tickpath implement)"
+  # The checkout carries the newly-merged dependency, not the base's frozen tree.
+  assert_file_exists "$tick/DEPENDENCY.txt" "tick checkout must reflect today's remote, not the stale base"
+  # origin/<branch> — what the agent's preflight reads — is the real remote's tip.
+  assert_eq "$(git -C "$tick" rev-parse origin/main)" "$head_sha" "origin/main must track the real remote's tip"
+  assert_eq "$(git -C "$tick" rev-parse HEAD)" "$head_sha" "HEAD reset to the current origin/main"
+}
+
+# The freshness reset is guarded (#19 review): when the fetch leaves NO
+# origin/<branch> to reset to, the tick must degrade to the base clone's state
+# — logged, never fatal — not die under set -e mid-tick with no LOOP_STATUS
+# tail. Fixture: the remote's default branch is renamed away after the base
+# clone froze on it, and the operator's global fetch.prune drops the stale
+# remote-tracking ref, so origin/main is absent right after a SUCCESSFUL fetch.
+tc_missing_remote_branch_degrades_to_base_state() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+
+  # A base clone frozen with main checked out.
+  mkdir -p "$HOME/loops"
+  git clone -q "$url" "$HOME/loops/testrepo-base"
+  base_sha="$(git -C "$HOME/loops/testrepo-base" rev-parse HEAD)"
+
+  # The remote renames its default branch away AFTER the base clone exists...
+  remote_path="${url#file://}"
+  git -C "$remote_path" symbolic-ref HEAD refs/heads/trunk
+  git -C "$remote_path" branch -m main trunk
+  # ...and the operator's global git config prunes gone branches on fetch
+  # (written to the hermetic $HOME's .gitconfig, never the real one).
+  git config --global fetch.prune true
+
+  printf '1\n' | wc_stub_stdout gh
+  printf 'LOOP_STATUS: DONE\n' | wc_stub_stdout sbx
+
+  run_loop implement >/dev/null 2>&1
+
+  # The tick survives to a normal verdict on the base's state. The pre-guard
+  # symptom is a log with NO LOOP_STATUS tail (set -e death mid-clone), so the
+  # three checks are chained as the tc's single final command — its verdict
+  # gates the test (the harness only fails a tc on its last command's status).
+  log="$(phase_log implement)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: DONE" \
+    && assert_one_loop_status "$log" \
+    && assert_eq "$(git -C "$(tickpath implement)" rev-parse HEAD)" "$base_sha" \
+      "tick degrades to the base clone's state when origin/<branch> is gone"
 }
 
 # --- slug derivation: blank REPO_SLUG defaults to the repo basename (Gap 2) ---
