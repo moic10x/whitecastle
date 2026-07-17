@@ -80,12 +80,14 @@ case "$cmd" in
     wrapped="set -m; $cmdstr; ec=\$?; printf '\\n[wc-tty] exited %d\\n' \"\$ec\"; exec sleep 86400"
     # 200x50 pane: wide enough that prompts don't wrap, tall enough to capture.
     t new-session -d -s "$sess" -x 200 -y 50 ${envargs[@]:+"${envargs[@]}"} bash -c "$wrapped"
-    # Defense-in-depth, set right after the session (and so the server)
-    # exists — a global set-option errors out on a not-yet-running server.
-    # This alone does NOT print the exit marker above; it only stops tmux
-    # from closing the pane the instant its process exits, in case the
-    # wrapper shell itself is ever killed outright.
-    t set-option -g remain-on-exit on
+    # Defense-in-depth, scoped to THIS session (not -g/global) and set right
+    # after the session — and so the server — exists, since set-option needs a
+    # live target. Because it targets only the session wc-tty created, it never
+    # leaks remain-on-exit policy onto any other session sharing this private
+    # socket. It covers only this session's pane and does NOT print the exit
+    # marker above: if the wrapper shell is ever killed outright the marker
+    # never prints, but the pane still survives for capture.
+    t set-option -t "=$sess:" remain-on-exit on
     printf 'started session %s\n' "$sess"
     ;;
   send)

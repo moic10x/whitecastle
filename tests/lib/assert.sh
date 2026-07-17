@@ -36,6 +36,17 @@ assert_not_contains() {
   esac
 }
 
+# assert_contains_wrapped <haystack> <part1> <part2> [msg]  — asserts a needle
+# that the source markdown's own hard line-wrap split across two physical lines.
+# The rendered prompt is journaled %q-quoted, so that source newline survives as
+# a literal two-char "\n" (not a space): a single needle spanning the wrap would
+# never match regardless of wording. Each half lands within one physical source
+# line, so assert the two halves separately.
+assert_contains_wrapped() {
+  assert_contains "$1" "$2" "${4:-}"
+  assert_contains "$1" "$3" "${4:-}"
+}
+
 # assert_file_exists <path> [msg]
 assert_file_exists() {
   [ -f "$1" ] || wc_fail "expected file to exist: $1 ${2:-}"
