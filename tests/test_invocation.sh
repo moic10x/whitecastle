@@ -72,9 +72,15 @@ tc_render_preserves_literal_shell_vars() {
   prime_dispatch implement "LOOP_STATUS: DONE"
   run_loop implement >/dev/null 2>&1
   j="$(wc_journal)"
-  # `--body "$BODY"` and `--title "$TITLE"` are literals the agent must see verbatim.
-  assert_contains "$j" "BODY" "literal \$BODY preserved"
-  assert_contains "$j" "TITLE" "literal \$TITLE preserved"
+  # `--body "$BODY"` and `--title "$TITLE"` are literals the agent must see
+  # verbatim. The journaled argv is %q-quoted (see tests/stubs/_stub_lib.sh),
+  # which renders the multi-line prompt in $'...' form where a surviving $
+  # stays unescaped — so the full flag-plus-quoted-var fragment must appear
+  # as-is. A bare "BODY" needle would still match a prompt whose $ or quotes
+  # were stripped or mangled; these fragments cannot.
+  # shellcheck disable=SC2016  # the unexpanded $BODY/$TITLE are the point: the needles are literal journal text
+  assert_contains "$j" '--body "$BODY"' "literal --body \"\$BODY\" preserved verbatim, dollar sign included" &&
+  assert_contains "$j" '--title "$TITLE"' "literal --title \"\$TITLE\" preserved verbatim, dollar sign included"
 }
 
 # Render completeness: NO declared whitelist variable is left unexpanded in
