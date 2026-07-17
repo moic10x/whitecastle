@@ -278,6 +278,31 @@ tc_wizard_creates_three_afk_labels() {
   assert_contains "$j" "gh label create AFK:blocked"
 }
 
+# --- CI-presence probe: warn-only, never blocks (verification rests on CI) ----
+
+# The loop's verification now rests on the target repo's own GitHub CI (the
+# review phase gates on the PR's checks), so the wizard probes for workflows.
+# When the repo has none, it WARNS but never fails: the run still installs the
+# clock and completes.
+tc_wizard_warns_when_no_ci_workflows() {
+  setup="$(install_with_fixture)"
+  # Default gh stub: `gh api .../actions/workflows` returns empty -> no CI.
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  assert_contains "$(wc_journal)" "actions/workflows" "wizard probes the repo's workflows via gh api"
+  assert_contains "$out" "no GitHub CI workflows found" "warns that the repo has no CI"
+  assert_file_exists "$(plist)" "a repo with no CI still completes the wizard (clock installed)"
+}
+
+# A non-empty workflows response is reported as an ok line, with no CI warning.
+tc_wizard_reports_ok_when_ci_workflows_present() {
+  setup="$(install_with_fixture)"
+  printf '.github/workflows/ci.yml\n.github/workflows/lint.yml\n' | wc_stub_stdout_sub gh api
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  assert_contains "$out" "workflow(s) run on" "reports CI is present"
+  assert_not_contains "$out" "no GitHub CI workflows found" "no CI warning when workflows exist"
+  assert_file_exists "$(plist)" "wizard completes"
+}
+
 tc_wizard_installs_launchd_clock_pointing_at_engine() {
   setup="$(install_with_fixture)"
   out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
@@ -392,6 +417,22 @@ tc_doctor_is_read_only_and_reports_last_status() {
   # Reports the last LOOP_STATUS per phase.
   assert_contains "$out" "LOOP_STATUS: DONE" "implement status reported"
   assert_contains "$out" "LOOP_STATUS: CLEAN" "review status reported"
+}
+
+# Doctor runs the same CI-presence probe as the wizard, warn-only: a repo with no
+# workflows must NOT make an otherwise-healthy doctor exit non-zero. Verification
+# relies on CI, but its absence is a warning to the operator, not a failure of the
+# loop machinery, so it is never counted into doctor's problem tally.
+tc_doctor_ci_probe_is_warn_only() {
+  setup="$(seed_doctor_state)"
+  # Default gh stub: `gh api .../actions/workflows` returns empty -> no CI.
+  set +e
+  out="$(WC_ASSUME_YES=1 bash "$setup" doctor 2>&1)"
+  rc=$?
+  set -e
+  assert_eq "$rc" "0" "no CI does not fail an otherwise-healthy doctor"
+  assert_contains "$(wc_journal)" "actions/workflows" "doctor probes the repo's workflows via gh api"
+  assert_contains "$out" "no GitHub CI workflows found" "doctor warns about missing CI"
 }
 
 tc_doctor_fails_when_sbx_daemon_down() {

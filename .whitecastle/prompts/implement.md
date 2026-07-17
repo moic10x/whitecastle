@@ -77,15 +77,22 @@ and never open a PR you are not confident in.
 2. **Implement.** Make the smallest change that fully satisfies the issue. Add
    or update tests for the behavior you change. Leave no commented-out code and
    no TODO markers in what you commit.
-3. **Verify.** Before committing, run this repository's own verification.
-   Discover it from the repo itself — read AGENTS.md, CLAUDE.md, CONTRIBUTING,
-   README, or the build manifest (package scripts, Makefile targets, and the
-   like) for the documented test/typecheck/build commands — and run what the
-   repo's current state documents, never a remembered or guessed command.
-   A green run exits zero with no failing tests. If the suite is not
-   green and you cannot restore it, do not open a PR — hand the issue off exactly
-   as above (relabel `${LABEL_PREFIX}:implement` → `${LABEL_PREFIX}:blocked` and
-   comment the reason) and end with `LOOP_STATUS: BLOCKED — <reason>`.
+3. **Verify (best-effort — CI is the authority).** Before committing, try to run
+   this repository's own verification. Discover it from the repo itself — read
+   AGENTS.md, CLAUDE.md, CONTRIBUTING, README, or the build manifest (package
+   scripts, Makefile targets, and the like) for the documented
+   test/typecheck/build commands — and run what the repo's current state
+   documents, never a remembered or guessed command. Then split on the outcome:
+   - **Tests ran and FAILED:** fix them. A green run exits zero with no failing
+     tests. If you cannot restore green, do not open a PR — hand the issue off
+     exactly as above (relabel `${LABEL_PREFIX}:implement` →
+     `${LABEL_PREFIX}:blocked` and comment the reason) and end with
+     `LOOP_STATUS: BLOCKED — <reason>`. Never knowingly push a red PR.
+   - **Tests could not run** (the repo documents no verification command, or the
+     command's toolchain is missing in this sandbox): proceed anyway. Push and
+     open the PR, and note in the PR body that local verification could not run
+     and why. GitHub CI on the PR is the authoritative verdict; being unable to
+     run tests locally is never, by itself, grounds to block.
 4. **Commit.** Make one commit. Start its message with `${LABEL_PREFIX}: `, then
    state what was done, which issue it closes, the key decisions, and the files
    changed.

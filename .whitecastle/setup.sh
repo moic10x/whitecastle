@@ -25,15 +25,20 @@
 #      sandbox with a printed checklist (agent login + `gh auth login` device
 #      flow), then each sandbox's agent auth and gh auth are verified FROM OUTSIDE.
 #   7. The three AFK state labels on the target repo, via gh.
-#   8. A clock: a launchd plist (cadence asked, 30-minute default) whose program
+#   8. A continuous-integration presence probe: the loop's verification rests on
+#      the target repo's own GitHub CI running on pull requests (the review phase
+#      gates on the PR's checks), so setup queries the repo's workflows via gh and
+#      WARNS — never fails — when it finds none.
+#   9. A clock: a launchd plist (cadence asked, 30-minute default) whose program
 #      arguments point at this installed engine by absolute path — with printed
 #      unload instructions — or, offered as alternatives, Claude Desktop routine
 #      instructions or manual-only.
 #
 # `setup.sh doctor` RE-RUNS every wizard verification without mutating anything —
 # config presence/values, the sbx daemon, both sandboxes' agent auth, gh auth in
-# each sandbox and on the host, base-clone freshness, and the clock — then reports
-# the last LOOP_STATUS per phase from the logs.
+# each sandbox and on the host, base-clone freshness, the CI-presence probe
+# (warn-only, as in the wizard), and the clock — then reports the last LOOP_STATUS
+# per phase from the logs.
 #
 # Real-environment changes (sandbox creation, logins, schedules) are operator
 # steps by design; nothing here is ever run by tests or CI. Under the test harness
@@ -454,6 +459,29 @@ create_one_label() {
   fi
 }
 
+# CI-presence probe, shared by the wizard and the doctor. The loop's verification
+# now rests entirely on the target repo's own GitHub CI running on pull requests
+# — the review phase gates on the PR's check results — so a repo with NO workflows
+# leaves the review phase with no test signal. That is worth surfacing loudly, but
+# it is never a failure: the loop still functions (it just reviews without CI), so
+# neither caller counts this into its problem tally. Query the repo's workflows via
+# gh; the set +e window plus `|| true` keep an API failure (network, auth, a repo
+# gh cannot see) from tripping set -e — a probe we cannot complete warns exactly
+# like an empty result. repo_nwo_from_url gives the owner/name gh --api needs.
+check_ci_workflows() {
+  ccw_nwo="$(repo_nwo_from_url "$repo_url")"
+  set +e
+  ccw_paths="$(gh api "repos/$ccw_nwo/actions/workflows" --jq '.workflows[].path' 2>/dev/null)"
+  ccw_rc=$?
+  set -e
+  if [ "$ccw_rc" -eq 0 ] && [ -n "$ccw_paths" ]; then
+    ccw_count="$(printf '%s\n' "$ccw_paths" | grep -c .)"
+    say "  ok   $ccw_count workflow(s) run on $ccw_nwo — GitHub CI can verify PRs"
+  else
+    warn "  WARN no GitHub CI workflows found for $ccw_nwo — White Castle's verification relies on GitHub CI, so the review phase will have no test signal until this repo adds a workflow that runs on pull requests. Not a failure; the loop still runs."
+  fi
+}
+
 write_plist() {
   cadence="$1"
   mkdir -p "$launch_agents_dir" "$log_dir"
@@ -586,6 +614,10 @@ wizard() {
   create_labels
   say ""
 
+  say "== continuous integration =="
+  check_ci_workflows
+  say ""
+
   say "== clock =="
   install_clock
   say ""
@@ -699,6 +731,14 @@ doctor() {
 
   say "== clock =="
   doctor_check "launchd clock loaded ($clock_label)" launchctl list "$clock_label"
+  say ""
+
+  # Same warn-only CI-presence probe as the wizard. Deliberately NOT run through
+  # doctor_check: a repo with no CI is a warning to the operator, not a health
+  # failure of the loop machinery, so it must not tick $problems or change
+  # doctor's exit code.
+  say "== continuous integration =="
+  check_ci_workflows
   say ""
 
   say "== last LOOP_STATUS per phase =="
