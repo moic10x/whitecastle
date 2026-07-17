@@ -11,7 +11,7 @@
 #      front, having changed nothing.
 #   2. Config: if `.whitecastle/config` is missing it is created from
 #      config.example, then the required values (repo URL, label/branch prefixes,
-#      per-phase agents, verify commands) are collected and validated.
+#      per-phase agents) are collected and validated.
 #      Any required value left blank stops the wizard before any state is built,
 #      and the config exists before the clock (whose WC_CONFIG points at it) is
 #      installed.
@@ -25,15 +25,20 @@
 #      sandbox with a printed checklist (agent login + `gh auth login` device
 #      flow), then each sandbox's agent auth and gh auth are verified FROM OUTSIDE.
 #   7. The three AFK state labels on the target repo, via gh.
-#   8. A clock: a launchd plist (cadence asked, 30-minute default) whose program
+#   8. A continuous-integration presence probe: the loop's verification rests on
+#      the target repo's own GitHub CI running on pull requests (the review phase
+#      gates on the PR's checks), so setup queries the repo's workflows via gh and
+#      WARNS — never fails — when it finds none.
+#   9. A clock: a launchd plist (cadence asked, 30-minute default) whose program
 #      arguments point at this installed engine by absolute path — with printed
 #      unload instructions — or, offered as alternatives, Claude Desktop routine
 #      instructions or manual-only.
 #
 # `setup.sh doctor` RE-RUNS every wizard verification without mutating anything —
 # config presence/values, the sbx daemon, both sandboxes' agent auth, gh auth in
-# each sandbox and on the host, base-clone freshness, and the clock — then reports
-# the last LOOP_STATUS per phase from the logs.
+# each sandbox and on the host, base-clone freshness, the CI-presence probe
+# (warn-only, as in the wizard), and the clock — then reports the last LOOP_STATUS
+# per phase from the logs.
 #
 # Real-environment changes (sandbox creation, logins, schedules) are operator
 # steps by design; nothing here is ever run by tests or CI. Under the test harness
@@ -279,12 +284,15 @@ check_prereqs() {
 # =============================================================================
 
 # The config keys an installation must set explicitly. loop.sh tolerates absent
-# keys with defaults, but an install must be explicit about what repo it targets
-# and how it verifies. Defined once here and looped over by both validate_config
-# (wizard) and doctor_config (doctor) so the list never drifts between them.
+# keys with defaults, but an install must be explicit about what repo it targets.
+# Defined once here and looped over by both validate_config (wizard) and
+# doctor_config (doctor) so the list never drifts between them.
 # (REPO_SLUG is intentionally not required: wc_load_config defaults it to the repo
-# basename derived from REPO_URL, so a blank slug still yields a per-repo namespace.)
-WC_REQUIRED_KEYS="REPO_URL LABEL_PREFIX BRANCH_PREFIX IMPLEMENT_AGENT REVIEW_AGENT VERIFY_CMDS"
+# basename derived from REPO_URL, so a blank slug still yields a per-repo namespace.
+# Verification has no key here at all — it is not a setup concern: the prompts
+# instruct each tick's agent to discover the target repo's own documented
+# verification fresh, so nothing set at install time can go stale.)
+WC_REQUIRED_KEYS="REPO_URL LABEL_PREFIX BRANCH_PREFIX IMPLEMENT_AGENT REVIEW_AGENT"
 
 # Echo the required keys whose value is empty/unset — each name preceded by a
 # space, so the result reads as "$WC_CONFIG missing:$list" — or nothing when all
@@ -326,7 +334,6 @@ IMPLEMENT_MODEL="$IMPLEMENT_MODEL"
 REVIEW_MODEL="$REVIEW_MODEL"
 IMPLEMENT_AGENT_ARGS="$IMPLEMENT_AGENT_ARGS"
 REVIEW_AGENT_ARGS="$REVIEW_AGENT_ARGS"
-VERIFY_CMDS="$VERIFY_CMDS"
 EOF
 }
 
@@ -345,7 +352,6 @@ collect_config() {
   BRANCH_PREFIX="$(ask "    branch prefix" "${BRANCH_PREFIX:-}" "branch brand, e.g. afk -> afk/42-slug")"
   IMPLEMENT_AGENT="$(ask_choice "    implement agent (claude|codex)" "${IMPLEMENT_AGENT:-claude}" "agent CLI the implement phase runs" claude codex)"
   REVIEW_AGENT="$(ask_choice "    review agent (claude|codex)" "${REVIEW_AGENT:-codex}" "agent CLI the review phase runs" claude codex)"
-  VERIFY_CMDS="$(ask "    verify commands" "${VERIFY_CMDS:-}" "command(s) the implement agent runs to verify its work")"
   IMPLEMENT_MODEL="${IMPLEMENT_MODEL:-}"
   REVIEW_MODEL="${REVIEW_MODEL:-}"
   IMPLEMENT_AGENT_ARGS="${IMPLEMENT_AGENT_ARGS:-}"
@@ -367,8 +373,9 @@ ensure_config() {
     # config.example ships the target repo's real identity values. Blank REPO_URL and
     # REPO_SLUG in the created copy so a non-interactive fresh install (no tty,
     # collect_config a no-op) stops at validation instead of silently running
-    # against the wrong repo; the other defaults (prefixes, agents, verify) are
-    # copied through as a useful starting point.
+    # against the wrong repo; the other defaults (prefixes, agents) are copied
+    # through as a useful starting point. (Verification needs no blanking: it
+    # has no config knob — agents discover it from the target repo each tick.)
     sed -E 's/^REPO_URL=.*/REPO_URL=""/; s/^REPO_SLUG=.*/REPO_SLUG=""/' \
       "$example_path" >"$WC_CONFIG"
     say "  created $WC_CONFIG from config.example (identity blanked — set REPO_URL and REPO_SLUG)"
@@ -504,6 +511,29 @@ create_one_label() {
   fi
 }
 
+# CI-presence probe, shared by the wizard and the doctor. The loop's verification
+# now rests entirely on the target repo's own GitHub CI running on pull requests
+# — the review phase gates on the PR's check results — so a repo with NO workflows
+# leaves the review phase with no test signal. That is worth surfacing loudly, but
+# it is never a failure: the loop still functions (it just reviews without CI), so
+# neither caller counts this into its problem tally. Query the repo's workflows via
+# gh; the set +e window plus `|| true` keep an API failure (network, auth, a repo
+# gh cannot see) from tripping set -e — a probe we cannot complete warns exactly
+# like an empty result. repo_nwo_from_url gives the owner/name gh --api needs.
+check_ci_workflows() {
+  ccw_nwo="$(repo_nwo_from_url "$repo_url")"
+  set +e
+  ccw_paths="$(gh api "repos/$ccw_nwo/actions/workflows" --jq '.workflows[].path' 2>/dev/null)"
+  ccw_rc=$?
+  set -e
+  if [ "$ccw_rc" -eq 0 ] && [ -n "$ccw_paths" ]; then
+    ccw_count="$(printf '%s\n' "$ccw_paths" | grep -c .)"
+    say "  ok   $ccw_count workflow(s) run on $ccw_nwo — GitHub CI can verify PRs"
+  else
+    warn "  WARN no GitHub CI workflows found for $ccw_nwo — White Castle's verification relies on GitHub CI, so the review phase will have no test signal until this repo adds a workflow that runs on pull requests. Not a failure; the loop still runs."
+  fi
+}
+
 write_plist() {
   cadence="$1"
   mkdir -p "$launch_agents_dir" "$log_dir"
@@ -579,7 +609,7 @@ install_clock() {
 # Total wizard stages the step indicator counts against (issue #44): prereqs,
 # config, coding standards, filesystem layout, sandboxes, logins, labels, clock.
 # The final "done" summary is a closing banner, not a numbered stage.
-WC_WIZARD_STEPS=8
+WC_WIZARD_STEPS=9
 
 wizard() {
   verify_problems=0
@@ -643,7 +673,11 @@ wizard() {
   create_labels
   say ""
 
-  wc_section 8 "$WC_WIZARD_STEPS" "clock"
+  wc_section 8 "$WC_WIZARD_STEPS" "continuous integration"
+  check_ci_workflows
+  say ""
+
+  wc_section 9 "$WC_WIZARD_STEPS" "clock"
   install_clock
   say ""
 
@@ -763,6 +797,14 @@ doctor() {
 
   say "== clock =="
   doctor_check "launchd clock loaded ($clock_label)" launchctl list "$clock_label"
+  say ""
+
+  # Same warn-only CI-presence probe as the wizard. Deliberately NOT run through
+  # doctor_check: a repo with no CI is a warning to the operator, not a health
+  # failure of the loop machinery, so it must not tick $problems or change
+  # doctor's exit code.
+  say "== continuous integration =="
+  check_ci_workflows
   say ""
 
   say "== last LOOP_STATUS per phase =="

@@ -37,10 +37,13 @@ stateDiagram-v2
 ```
 
 The implement phase picks one labeled issue, works it on an `afk/<n>-slug`
-branch, runs your verify commands, and opens a PR. The review phase reviews
-one labeled PR against `.whitecastle/CODING_STANDARDS.md`, then pushes small
-fixes itself, clears the PR for your merge, or bounces the issue back with a
-comment explaining what must change.
+branch, runs the repo's own documented tests best-effort, and opens a PR —
+GitHub CI on the PR is the authoritative verdict, so being unable to run the
+tests locally never blocks. The review phase first reads the PR's CI checks
+(bouncing the issue back if they fail, waiting if they are still running), then
+reviews one labeled PR against `.whitecastle/CODING_STANDARDS.md`, and pushes
+small fixes itself, clears the PR for your merge, or bounces the issue back with
+a comment explaining what must change.
 An issue that bounces twice goes to `AFK:blocked` instead of ping-ponging.
 Merging is always yours; the loop never merges.
 
@@ -75,6 +78,9 @@ decisions are recorded in [docs/adr/](docs/adr/).
 - `gh`, authenticated on the host for your target repo
 - `git` and `envsubst`
 - The agent CLIs you configure per phase: `claude` and/or `codex`
+- GitHub CI on the target repo that runs on pull requests — the authoritative
+  verification the review phase gates on. The loop still runs without it, but the
+  wizard warns at install time and the review phase then has no test signal.
 - Optional: [`gum`](https://github.com/charmbracelet/gum) on PATH upgrades the
   wizard's interactive prompts to gum's styled text inputs and pickers. Purely
   a nicety — the wizard never requires it and falls back silently (to its
@@ -144,7 +150,17 @@ tick (or `UNKNOWN`), so cost and prompt bloat stay visible.
 | `BRANCH_PREFIX` | Branch brand — drives `afk/<n>-slug` branches |
 | `IMPLEMENT_AGENT` / `REVIEW_AGENT` | Which agent CLI each phase runs: `claude` or `codex` |
 | `IMPLEMENT_MODEL` / `REVIEW_MODEL` | Optional per-phase model pins (empty = agent default) |
-| `VERIFY_CMDS` | Verification the implement agent must run before committing |
+
+There is deliberately no verification knob. GitHub CI on the pull request is
+White Castle's authoritative verification: the implement phase runs the target
+repo's own documented tests best-effort (discovered fresh from AGENTS.md,
+CONTRIBUTING, build manifests in that tick's clone — the payload never hardcodes
+a toolchain and setup never asks), and the review phase gates on the PR's CI
+check results — bouncing on a failing verdict, waiting on a pending one. Nothing
+snapshotted at install time can go stale as the repo grows tests. Because the
+loop leans on CI, the wizard warns at install time when the target repo has no
+workflows; to steer what runs, add or document the checks in the target repo
+itself.
 
 ## Repo map
 

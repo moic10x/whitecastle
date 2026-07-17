@@ -37,29 +37,65 @@ Check the change out: `git fetch origin`, then `gh pr checkout <pr>`. Load it
 with `gh pr diff <pr>` and `git log origin/main..HEAD --oneline`, and read the
 issue the PR closes.
 
-## Verification evidence — checked first, before any other review step
+## CI gate — the PR's checks are the verdict
+
+Before reviewing a line of code, read the PR's check results: `gh pr checks <pr>`.
+GitHub CI is White Castle's authoritative verification; the code review runs on
+top of a passing (or absent) verdict, never in place of it.
+
+- **Checks FAILING:** do not code-review — bounce the PR back to implement. Use
+  the exact bounce mechanics from *If the change is inadequate* below: count the
+  prior `${LABEL_PREFIX}-BOUNCE:` markers first, and on the third strike hand off
+  to a human (`${LABEL_PREFIX}:blocked`, terminal, no marker) instead of bouncing
+  again. Otherwise relabel `${LABEL_PREFIX}:review` → `${LABEL_PREFIX}:implement`
+  and comment, beginning the body with the `${LABEL_PREFIX}-BOUNCE:` marker, the
+  failing check names and a short excerpt of what failed so the next implement
+  tick can act on it. End with
+  `LOOP_STATUS: DONE — bounced #<n> back to implement (CI failing)` (or the
+  terminal `LOOP_STATUS: BLOCKED` line if this was the third strike).
+- **Checks PENDING or queued:** the verdict is not in yet — do not review and do
+  not touch any label; leave everything as it is and let the next trigger retry.
+  End with `LOOP_STATUS: IDLE — checks still running on PR #<pr>`. EXCEPTION
+  (stuck-CI escape, so a wedged check never pins the queue head forever): if the
+  PR's most recent commit is older than 3 hours and its checks are still pending,
+  treat CI as stuck. Derive the commit time from GitHub state alone — this tick
+  shares no memory with the last, so read it back from the PR, e.g.
+  `gh pr view <pr> --json commits` and take the last commit's timestamp — then
+  relabel `${LABEL_PREFIX}:review` → `${LABEL_PREFIX}:blocked` with a comment
+  saying why, and end with `LOOP_STATUS: BLOCKED — CI stuck on PR #<pr>`.
+- **No checks configured on the PR at all** (the target repo has no CI): there is
+  no test signal to gate on. Proceed with the code review alone — the setup
+  wizard warns about a missing CI at install time; it is not this tick's job to
+  block on it.
+- **Checks GREEN:** proceed with the code review as described below.
+
+## Verification evidence — checked before reading the diff
 
 Demand evidence, not assertions: approving a PR on the strength of the agent's
 own claim that verification passed — with no actual output to check — is a
-catalogued failure mode (verifier theater). Before doing anything else below,
-read the PR body (`gh pr view <pr> --json body --jq .body`) and check its
+catalogued failure mode (verifier theater). The CI gate above carries the
+authoritative verdict; this check guards the best-effort local run the
+implement phase documents alongside it. Once the CI gate clears, read the PR
+body (`gh pr view <pr> --json body --jq .body`) and check its
 `## Verification evidence` section:
 
-- It must be present, and it must name the verify command(s) actually
-  run — `${VERIFY_CMDS}`.
-- It must carry the tail of that run's actual output, not a paraphrase or a
-  bare "tests pass" claim.
-- That output must be green against the configured verification —
-  whatever form the configured verification takes, the captured output must
-  show that run's own reported success (for example a reported zero exit
-  code with no failing tests) — never just the agent's word for it.
+- It must be present, and it must either name the verification command(s) the
+  implement tick discovered and actually ran, or state exactly why local
+  verification could not run (no documented command, or the named toolchain
+  missing from that tick's sandbox).
+- When commands ran, it must carry the tail of that run's actual output, not a
+  paraphrase or a bare "tests pass" claim — and that output must show the
+  run's own reported success (for example a reported zero exit code with no
+  failing tests), never just the agent's word for it.
 
-If the section is missing, is incomplete (no commands, or no captured output),
-or the captured output does not show a green run, that alone disqualifies the
-PR — do not review the diff at all. Treat it exactly as an inadequate change
-(see **Decide the outcome** below) and bounce it back, stating in the reason
-which of the three problems applies: missing evidence section, incomplete
-evidence section, or non-green output.
+If the section is missing, claims a run without captured output, or the
+captured output does not show a green run, that alone disqualifies the PR — do
+not review the diff at all. Treat it exactly as an inadequate change (see
+**Decide the outcome** below) and bounce it back, stating in the reason which
+of the three problems applies: missing evidence section, incomplete evidence
+section, or non-green output. A section that instead explains why local
+verification could not run is NOT a bounce — in that case the CI gate above
+already carried the whole verdict.
 
 Only once the evidence section passes this check do you proceed to review the
 change itself.
@@ -98,10 +134,12 @@ code does**. Every original feature, output, and behavior must remain intact.
    - **Hardcoded expected values** — an assertion's expected value replaced
      with whatever the implementation currently outputs, rather than the
      behavior the test is meant to pin down.
-   - **Verification-config edits** — a change to the verify commands, the
-     expected baseline, or the test runner's mode/config (skip lists,
-     markers, CI test invocation) that isn't the selected issue's stated
-     purpose.
+   - **Verification edits** — a change to the repo's CI workflow definitions
+     (`.github/workflows/`), its documented verification commands, or the
+     test runner's mode/config (skip lists, markers, CI test invocation)
+     that isn't the selected issue's stated purpose. CI is the loop's
+     authoritative verdict, so a workflow edit smuggled into an unrelated PR
+     is the highest-value tamper of all.
 
 ## Precedence — the checklist outranks the issue
 
@@ -119,13 +157,15 @@ trips, so whoever reads the bounce sees the tradeoff, not a bare rejection.
 
 **If the change is adequate** (sound as it stands, whether or not you refined it):
 
-1. If you made refinements, run the project's verification before pushing:
-   `${VERIFY_CMDS}`
-   A green run exits zero with no failing tests. If a refinement breaks
-   the suite and you cannot restore green, revert your edits entirely rather
-   than pushing a red branch.
-2. Commit any refinements (start the message with `${LABEL_PREFIX}: `) and
+1. Commit any refinements (start the message with `${LABEL_PREFIX}: `) and
    `git push`. If you changed nothing, push nothing.
+2. If you pushed refinements to a repo that has CI, let the PR's checks settle
+   before clearing anything: watch them with `gh pr checks <pr> --watch` (with a
+   sensible bounded wait), and only proceed once they pass. If your own push
+   turned CI red and you cannot fix it, revert your refinement commits entirely
+   and push the revert — never leave a red PR cleared for merge — then let the
+   checks settle on the reverted state. If the repo has no checks configured, or
+   you pushed nothing, there is nothing to watch; proceed to the next step.
 3. Optionally post a brief approving-in-spirit PR review summarizing what you
    checked or refined: `gh api repos/{owner}/{repo}/pulls/<pr>/reviews --input -`
    with a JSON body shaped `{"event": "COMMENT", "body": "$SUMMARY"}` — a
@@ -223,6 +263,7 @@ End with exactly one `LOOP_STATUS:` line as the very last line of your output:
 
 - `LOOP_STATUS: DONE — <PR refined and pushed, or issue bounced back to implement>`
 - `LOOP_STATUS: CLEAN — PR #<pr> reviewed clean, nothing to change`
-- `LOOP_STATUS: IDLE — <why there is nothing to review>` (empty queue)
+- `LOOP_STATUS: IDLE — <why there is nothing to review>` (empty queue, or the
+  PR's checks are still running so the verdict is not in yet)
 - `LOOP_STATUS: BLOCKED — <what a human must fix>` (query failure, dirty tree,
-  no PR found, or a two-strike bounce-back)
+  no PR found, stuck CI, or a two-strike bounce-back)

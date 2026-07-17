@@ -73,7 +73,7 @@ wc_teardown_env() {
 # A minimal test config, kept in lockstep with config.example. REPO_URL carries a
 # parseable placeholder so the empty-queue gate can derive an owner/name and reach
 # an IDLE verdict; clone tests point it at a real file:// fixture via wc_set_config,
-# and gate-emptiness tests blank it explicitly. Agent/model/verify keys mirror the
+# and gate-emptiness tests blank it explicitly. Agent/model keys mirror the
 # payload config so rendering and dispatch have inputs; tests override per case.
 wc_write_test_config() {
   cat >"$1" <<'EOF'
@@ -85,7 +85,6 @@ IMPLEMENT_AGENT="claude"
 REVIEW_AGENT="codex"
 IMPLEMENT_MODEL=""
 REVIEW_MODEL=""
-VERIFY_CMDS="run-the-verify-suite"
 EOF
 }
 

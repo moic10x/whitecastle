@@ -43,9 +43,12 @@ REVIEW_MODEL=""
 IMPLEMENT_AGENT_ARGS=""
 REVIEW_AGENT_ARGS=""
 
-# Verification the implement prompt tells the agent to run before committing.
-# Substituted into the prompt at render time.
-VERIFY_CMDS="python -m compileall -q src plugins tests && python -m pytest -q"
+# There is deliberately NO verification knob. GitHub CI on the pull request is
+# the authoritative verdict; each tick's agent also discovers the target repo's
+# own documented verification (AGENTS.md, CLAUDE.md, CONTRIBUTING, README, or
+# its build manifest) fresh in that tick's clone as best-effort insurance, so
+# nothing snapshotted at install time can go stale as the repo evolves. To
+# steer what the loop runs, document the commands in the target repo itself.
 
 # Self-hosting mode. Default off ("false"): rendered prompts carry the standard
 # guard forbidding any edit under `.whitecastle/` — correct for every normal

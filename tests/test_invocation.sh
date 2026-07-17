@@ -43,8 +43,28 @@ tc_render_substitutes_whitelisted_vars() {
   j="$(wc_journal)"
   assert_contains "$j" "AFK:implement" "\${LABEL_PREFIX} expanded"
   assert_contains "$j" "afk/" "\${BRANCH_PREFIX} expanded"
-  assert_contains "$j" "run-the-verify-suite" "\${VERIFY_CMDS} expanded"
   assert_contains "$j" "testrepo" "\${REPO_SLUG} expanded"
+}
+
+# Verification has no config knob at all: the implement prompt instructs the
+# agent to discover and run the target repo's own documented verification fresh
+# each tick (best-effort — GitHub CI on the PR is the authority), and the review
+# prompt gates on the PR's CI checks instead of running anything locally. The
+# implement journal is snapshotted before the review tick runs so each prompt's
+# half of that contract is asserted against the phase that owns it, and no
+# VERIFY_* vocabulary may survive anywhere in either rendered prompt.
+tc_render_prompts_instruct_verification_discovery() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  printf 'LOOP_STATUS: DONE' | wc_stub_stdout sbx
+  run_loop implement >/dev/null 2>&1
+  j_implement="$(wc_journal)"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_not_contains "$j" "VERIFY" "no verify config vocabulary in any rendered prompt"
+  assert_contains "$j_implement" "manifest" "implement prompt instructs discovery from the repo's own docs/manifests"
+  assert_contains "$j" "pr checks" "review prompt gates on the PR's CI checks"
 }
 
 # Literal $VAR shell examples in prompt prose survive untouched (not in whitelist).
@@ -72,7 +92,7 @@ tc_render_leaves_no_declared_var_unexpanded() {
   run_loop implement >/dev/null 2>&1
   run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
-  for v in REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL VERIFY_CMDS; do
+  for v in REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL; do
     assert_not_contains "$j" "$v" "declared var $v must be fully substituted in both prompts"
   done
 }
@@ -154,7 +174,9 @@ tc_render_review_test_tamper_enumerates_classes() {
   assert_contains "$j" "New skips" "tamper classes name newly skipped tests" &&
   assert_contains "$j" "Loosened assertions" "tamper classes name loosened assertions" &&
   assert_contains "$j" "Hardcoded expected values" "tamper classes name hardcoded expected values" &&
-  assert_contains "$j" "Verification-config edits" "tamper classes name verification-config edits"
+  assert_contains "$j" "Verification edits" "tamper classes name verification edits" &&
+  assert_contains "$j" ".github/workflows" \
+    "tamper classes call out CI workflow edits — the authoritative verdict's own definition"
 }
 
 # An unjustified instance of any tamper class must be an automatic bounce-back
@@ -323,39 +345,47 @@ tc_render_implement_adopted_pr_also_refreshes_verification_evidence() {
 }
 
 # Regression (issue #36): the review prompt must check the PR body's
-# verification-evidence section BEFORE any other review step, and an issue
-# there (missing, incomplete, or non-green) must disqualify the PR without the
-# reviewer doing any further review work.
-tc_render_review_checks_evidence_before_other_steps() {
+# verification-evidence section before reading the diff — after the CI gate,
+# which carries the authoritative verdict, but before any code review — and an
+# issue there (missing, incomplete, or non-green) must disqualify the PR
+# without the reviewer doing any further review work.
+tc_render_review_checks_evidence_before_reading_the_diff() {
   prime_dispatch review "LOOP_STATUS: CLEAN"
   run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
-  assert_contains "$j" "checked first, before any other review step" \
-    "review prompt checks verification evidence before all other review steps"
+  assert_contains "$j" "checked before reading the diff" \
+    "review prompt checks verification evidence before the code review"
+  # The CI gate is the authoritative verdict and must come first: the gate's
+  # heading has to precede the evidence check's in the rendered prompt.
+  after_gate="${j#*"CI gate"}"
+  assert_contains "$after_gate" "## Verification evidence" \
+    "evidence check renders after the CI gate, never before it"
   assert_contains "$j" "do not review the diff at all" \
     "review prompt skips the rest of the review when evidence fails"
   assert_contains "$j" "Only once the evidence section passes this check" \
     "review process proper only starts after evidence passes"
 }
 
-# Regression (issue #36): the green criterion must be phrased against the
-# configured verification (\${VERIFY_CMDS} and exit-code green) rather than
-# hardcoding any one success shape -- so the same prompt text composes with
-# whatever verification a target repo configures.
-tc_render_review_evidence_check_composes_with_verify_modes() {
+# Regression (issue #36, recast for CI-authoritative verification): with no
+# verify knob, the evidence check must be phrased against the commands the
+# implement tick DISCOVERED and ran — and must tolerate the documented
+# could-not-run case (no documented command, or a missing toolchain), where
+# the CI gate alone carries the verdict, instead of bouncing it.
+tc_render_review_evidence_check_accepts_could_not_run() {
   prime_dispatch review "LOOP_STATUS: CLEAN"
   run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
   # Anchor to the evidence-check section itself (the text between its own
-  # heading and the next one) rather than the whole journal: the pre-existing
-  # "Decide the outcome" section also names \${VERIFY_CMDS}, so asserting
-  # against the whole journal would pass even if the evidence check itself
-  # never referenced it.
-  evidence="${j#*"## Verification evidence — checked first"}"
+  # heading and the next one) rather than the whole journal, so these
+  # assertions cannot pass on phrasing that lives in some other section.
+  evidence="${j#*"## Verification evidence"}"
   evidence="${evidence%%"## Review process"*}"
-  assert_contains "$evidence" "run-the-verify-suite" "\${VERIFY_CMDS} referenced in the evidence check"
-  assert_contains "$evidence" "whatever form the configured verification" \
-    "evidence check is phrased generically, not assuming the baseline is always a literal substring"
+  assert_contains "$evidence" "discovered and actually ran" \
+    "evidence check names the discovered commands, not a configured knob"
+  assert_contains "$evidence" "could not run" \
+    "evidence check admits the documented could-not-run case"
+  assert_contains "$evidence" "NOT a bounce" \
+    "a well-explained could-not-run section is never itself grounds to bounce"
 }
 
 # Regression (issue #35): #28 taught the tick to adopt an existing PR's branch,

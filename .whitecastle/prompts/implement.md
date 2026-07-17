@@ -135,15 +135,26 @@ guess past missing context, and never open a PR you are not confident in.
    superseded signs into fewer, more general bullets before adding the new
    one. A bloated steering file causes rule-dropping, so keep it short over
    complete.
-3. **Verify.** Before committing, run the project's verification exactly:
-   `${VERIFY_CMDS}`
-   A green run exits zero with no failing tests. Capture the actual
-   output of this run — you must carry the tail of it into the PR body verbatim
-   as evidence, not paraphrase it from memory later. If the suite is not
-   green and you cannot restore it, do not open a PR — hand the issue off exactly
-   as above: relabel `${LABEL_PREFIX}:implement` → `${LABEL_PREFIX}:blocked` and
-   comment the reason, beginning it with the `${LABEL_PREFIX}-STUCK:` marker,
-   then end with `LOOP_STATUS: BLOCKED — <reason>`.
+3. **Verify (best-effort — CI is the authority).** Before committing, try to run
+   this repository's own verification. Discover it from the repo itself — read
+   AGENTS.md, CLAUDE.md, CONTRIBUTING, README, or the build manifest (package
+   scripts, Makefile targets, and the like) for the documented
+   test/typecheck/build commands — and run what the repo's current state
+   documents, never a remembered or guessed command. Capture the actual output
+   of what you run — you must carry the tail of it into the PR body verbatim as
+   evidence, not paraphrase it from memory later. Then split on the outcome:
+   - **Tests ran and FAILED:** fix them. A green run exits zero with no failing
+     tests. If you cannot restore green, do not open a PR — hand the issue off
+     exactly as above: relabel `${LABEL_PREFIX}:implement` →
+     `${LABEL_PREFIX}:blocked` and comment the reason, beginning it with the
+     `${LABEL_PREFIX}-STUCK:` marker, then end with
+     `LOOP_STATUS: BLOCKED — <reason>`. Never knowingly push a red PR.
+   - **Tests could not run** (the repo documents no verification command, or the
+     command's toolchain is missing in this sandbox): proceed anyway. Push and
+     open the PR, and note in the PR body's evidence section that local
+     verification could not run and why. GitHub CI on the PR is the
+     authoritative verdict; being unable to run tests locally is never, by
+     itself, grounds to block.
 4. **Commit.** Make one commit. Start its message with `${LABEL_PREFIX}: `, then
    state what was done, which issue it closes, the key decisions, and the files
    changed.
@@ -152,14 +163,18 @@ guess past missing context, and never open a PR you are not confident in.
 
 1. Push the branch: `git push -u origin HEAD`.
 2. Every PR body — a brand-new one or an already-open one you adopted — must
-   carry a `## Verification evidence` section: the exact verify command(s)
-   you ran — `${VERIFY_CMDS}` — and the tail of that run's actual output from
-   step 3, pasted verbatim, showing the green run: a zero exit with no
-   failing tests. Demand evidence, not assertions: the review phase and
-   the human who eventually merges must be able to see the real run for
-   themselves, not just your claim that it passed — a bare "tests pass"
-   sentence with no output attached is not evidence and is grounds for the
-   review phase to bounce the PR back before it reviews anything else.
+   carry a `## Verification evidence` section: the exact verification
+   command(s) you discovered and ran in step 3, and the tail of that run's
+   actual output, pasted verbatim, showing the green run: a zero exit with no
+   failing tests. If local verification could not run, the section instead
+   states exactly what was missing — no documented command, or the named
+   toolchain absent from this sandbox — so the review phase and the human who
+   eventually merges know to lean entirely on the PR's CI checks. Demand
+   evidence, not assertions: they must be able to see the real run (or the
+   real reason there is none) for themselves, not just your claim — a bare
+   "tests pass" sentence with no output attached is not evidence and is
+   grounds for the review phase to bounce the PR back before it reviews
+   anything else.
 
    - **If step 1 adopted an existing open PR**, that push already updates it
      — do not run `gh pr create`: the same head branch cannot carry a second
