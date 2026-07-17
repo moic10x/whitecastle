@@ -520,14 +520,6 @@ create_one_label() {
 # gh; the set +e window plus `|| true` keep an API failure (network, auth, a repo
 # gh cannot see) from tripping set -e — a probe we cannot complete warns exactly
 # like an empty result. repo_nwo_from_url gives the owner/name gh --api needs.
-#
-# Second level: the merge gate. The review phase prefers the checks the repo
-# REQUIRES to merge (`gh pr checks --required`) and only falls back to the raw
-# check-run pile when no gate exists — optional bot checks must not decide the
-# loop's verdict. Probe both sources a gate can live in: classic branch
-# protection and repository rulesets (each may 404/empty independently, and on
-# free-plan private repos neither is available at all). Workflows without a
-# gate get their own WARN; like the presence probe, never a failure.
 check_ci_workflows() {
   ccw_nwo="$(repo_nwo_from_url "$repo_url")"
   set +e
@@ -536,23 +528,7 @@ check_ci_workflows() {
   set -e
   if [ "$ccw_rc" -eq 0 ] && [ -n "$ccw_paths" ]; then
     ccw_count="$(printf '%s\n' "$ccw_paths" | grep -c .)"
-    # Each capture is discarded unless its gh call exited 0: on failure gh api
-    # prints the response body (e.g. a 403 "Upgrade to GitHub Pro" JSON) to
-    # STDOUT, which would otherwise masquerade as required-check contexts.
-    set +e
-    ccw_branch="$(gh api "repos/$ccw_nwo" --jq '.default_branch' 2>/dev/null)" || ccw_branch=""
-    ccw_prot="$(gh api "repos/$ccw_nwo/branches/${ccw_branch:-main}/protection/required_status_checks" \
-      --jq '.contexts[]' 2>/dev/null)" || ccw_prot=""
-    ccw_rules="$(gh api "repos/$ccw_nwo/rules/branches/${ccw_branch:-main}" \
-      --jq '.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context' \
-      2>/dev/null)" || ccw_rules=""
-    ccw_required="$(printf '%s\n%s\n' "$ccw_prot" "$ccw_rules" | sort -u | grep . | paste -sd, -)"
-    set -e
-    if [ -n "$ccw_required" ]; then
-      say "  ok   $ccw_count workflow(s) on $ccw_nwo; merge gate requires: $ccw_required — the review phase gates on these"
-    else
-      warn "  WARN $ccw_count workflow(s) on $ccw_nwo but none are required to merge — the review phase will fall back to gating on every raw check run. Mark the CI check(s) required (branch protection or a ruleset) so the loop gates on the merge gate; on free-plan private repos GitHub offers no merge gate (needs Pro or a public repo). Not a failure; the loop still runs."
-    fi
+    say "  ok   $ccw_count workflow(s) run on $ccw_nwo — GitHub CI can verify PRs"
   else
     warn "  WARN no GitHub CI workflows found for $ccw_nwo — White Castle's verification relies on GitHub CI, so the review phase will have no test signal until this repo adds a workflow that runs on pull requests. Not a failure; the loop still runs."
   fi

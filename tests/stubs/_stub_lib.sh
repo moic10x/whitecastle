@@ -30,23 +30,11 @@ stub_record_and_respond() {
   done
   printf '%s\n' "$line" >>"${WC_JOURNAL:?WC_JOURNAL must be set by the test harness}"
 
-  # Endpoint key: the last path segment of the second arg (e.g. `gh api
-  # repos/o/r/actions/workflows` -> `workflows`), so multi-endpoint probes can
-  # script each endpoint separately — the subcommand key alone cannot tell two
-  # `gh api` calls apart. Independent of the owner/repo in the URL by design.
-  endpoint="${2:-}"
-  endpoint="${endpoint##*/}"
-
   ctl="${WC_STUB_CTL:-}"
-  if [ -n "$ctl" ] && [ -n "$sub" ] && [ -n "$endpoint" ] && [ -f "$ctl/$tool.$sub.$endpoint.out" ]; then
-    cat "$ctl/$tool.$sub.$endpoint.out"
-  elif [ -n "$ctl" ] && [ -n "$sub" ] && [ -f "$ctl/$tool.$sub.out" ]; then
+  if [ -n "$ctl" ] && [ -n "$sub" ] && [ -f "$ctl/$tool.$sub.out" ]; then
     cat "$ctl/$tool.$sub.out"
   elif [ -n "$ctl" ] && [ -f "$ctl/$tool.out" ]; then
     cat "$ctl/$tool.out"
-  fi
-  if [ -n "$ctl" ] && [ -n "$sub" ] && [ -n "$endpoint" ] && [ -s "$ctl/$tool.$sub.$endpoint.exit" ]; then
-    return "$(cat "$ctl/$tool.$sub.$endpoint.exit")"
   fi
   if [ -n "$ctl" ] && [ -n "$sub" ] && [ -s "$ctl/$tool.$sub.exit" ]; then
     return "$(cat "$ctl/$tool.$sub.exit")"

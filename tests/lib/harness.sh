@@ -113,23 +113,6 @@ wc_stub_stdout_sub() {
   cat >"$WC_STUB_CTL/$1.$2.out"
 }
 
-# wc_stub_stdout_endpoint <tool> <subcommand> <endpoint>  (content from stdin) —
-# scripted stdout for ONE endpoint, keyed on the last path segment of the call's
-# second arg (`gh api repos/o/r/actions/workflows` -> `workflows`). Wins over
-# both the subcommand-wide and tool-wide files; lets a test script two `gh api`
-# endpoints differently.
-wc_stub_stdout_endpoint() {
-  cat >"$WC_STUB_CTL/$1.$2.$3.out"
-}
-
-# wc_stub_exit_endpoint <tool> <subcommand> <endpoint> <code> — exit code for
-# ONE endpoint (same key as wc_stub_stdout_endpoint), so e.g. a Pro-gated
-# `gh api .../protection/required_status_checks` can 403 while the workflows
-# probe on the same subcommand succeeds.
-wc_stub_exit_endpoint() {
-  printf '%s' "$4" >"$WC_STUB_CTL/$1.$2.$3.exit"
-}
-
 # wc_stub_exit_sub <tool> <subcommand> <code>  — exit code for ONE subcommand
 # only, so e.g. `sbx create` can fail while `sbx daemon status`/`sbx ls` succeed.
 wc_stub_exit_sub() {
