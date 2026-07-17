@@ -15,16 +15,39 @@ is only observable from a live run it is called out explicitly below.
 
 ## Verified versions
 
-| CLI | Version | How obtained (read-only) |
+| CLI | Version | How obtained |
 | --- | --- | --- |
-| `codex` | `codex-cli 0.142.4` | observed live during the pong-game E2E QA run (2026-07-15, issue #21) |
-| `claude` | `2.1.209 (Claude Code)` | `claude --version` |
-| `sbx` | `sbx version v0.35.0` | `sbx version` |
+| `codex` | `codex-cli 0.142.4` | argv + text-mode token-reporting shapes observed live during the pong-game E2E QA run (2026-07-15, issue #21); version read-only |
+| `codex` | `codex-cli 0.144.x` (host), `0.144.5` (sandbox) | 0.144.x seen on the exit-gesture verification host (read-only, no live session); 0.144.5 reached *inside* the loop sandbox during QA run #4 (2026-07-17, issue #53) via an upgrade — a live mutation, not a read-only probe. Argv/token shapes NOT re-verified on 0.144.x — see the note below |
+| `claude` | `2.1.209 (Claude Code)` | `claude --version` (read-only) |
+| `sbx` | `sbx version v0.35.0` | `sbx version` (read-only) |
+
+The column header dropped its blanket "(read-only)" qualifier because one row
+(codex 0.144.5) was not obtained read-only; each row now states its own
+provenance.
 
 Verified on macOS (darwin) on 2026-07-14. `codex` bumped to 0.142.4 on
 2026-07-15 (issue #21): 0.142.x changed the text-mode token-usage summary — see
 the codex token-reporting section below. The argv shapes above (`codex exec
 [OPTIONS] [PROMPT]`) were unaffected.
+
+**codex 0.144.x — observed, but the argv/token shapes were NOT re-verified on
+it.** Two 0.144-series observations exist, recorded in the table above; neither
+re-verified the `codex exec` argv or the text-mode token-reporting shapes:
+
+- The exit-gesture verification host had codex **0.144.x** installed; its
+  `/quit` slash command was confirmed read-only, no live session (see the
+  `wc_agent <agent> exit_gesture` section below).
+- During QA run #4 (2026-07-17, issue #53) a blind Enter at codex's on-open
+  update/menu prompt upgraded codex **0.142.4 → 0.144.5** inside the loop
+  sandbox. That run observed only that codex **kept working** on 0.144.5 —
+  credentials survived and codex's token figure still parsed into
+  `LOOP_TOKENS`. The `codex exec [OPTIONS] [PROMPT]` argv shape and the
+  token-summary wording were **not** independently re-verified on 0.144.5.
+
+Per the header rule ("when a CLI changes, re-verify and update this file"), the
+codex argv and token-reporting shapes should be re-verified on a 0.144.x host
+on the next read-only pass; until then they remain pinned to the 0.142.4 pass.
 
 ## `sbx` — sandbox lifecycle
 
@@ -272,7 +295,11 @@ behavior plus a live non-interactive invocation (no sandbox involved): a bare
 gives it — no pty allocated) **skips the arrow-key survey selectors**
 (host/protocol/auth-method prompts), **defaults to github.com**, and goes
 straight to the **web device flow** — it prints the one-time code and URL,
-then polls for completion **without reading stdin again**. That makes it safe
+then polls for completion **without reading stdin again**. The invocation was
+**aborted once that device-code prompt appeared** — the printed code was never
+entered in a browser and **no login was completed**, so only the *prompt
+shape* was observed (not a credential write), keeping this within the
+document's read-only, "no login performed" bound. That makes it safe
 to run through a non-pty `sbx exec`, unlike a prompt that blocks on a TTY
 read:
 
@@ -305,12 +332,13 @@ Neither gesture is the shell builtin `exit`, and neither is a bare Enter —
 codex in particular can land on an update/menu prompt on open ("1. Update now
 / 2. Skip … Press enter to continue"), where a reflexive Enter can trigger
 `Update now` instead of leaving the session, so the wizard's step-6 checklist
-warns against it explicitly. The `codex` verification above observed 0.144.x
-(installed on the verification host); the `## Verified versions` table at the
-top of this document still pins `codex-cli 0.142.4` from the 2026-07-15
-argv/token-reporting pass — that entry is about the `codex exec` argv/token
-shapes, unaffected by the version bump, and is left as-is here since this
-exit-gesture fact alone does not re-verify the whole table.
+warns against it explicitly. The `/quit` gesture above was confirmed against
+codex 0.144.x installed on the verification host (read-only, no live session);
+that 0.144.x observation — and the separate 0.144.5 upgrade seen inside the
+loop sandbox during QA run #4 (issue #53) — are both now recorded in the
+`## Verified versions` table at the top of this document. The `codex exec`
+argv/token shapes there remain pinned to the 0.142.4 pass and were **not**
+re-verified on 0.144.x; see the "codex 0.144.x" note under that table.
 
 ## `claude` — implement phase (headless)
 
