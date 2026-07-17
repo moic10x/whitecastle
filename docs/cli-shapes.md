@@ -226,17 +226,24 @@ verification cannot reproduce. Two facts drive the probe design:
 
 ### `sbx cp` + credential seeding — the uid/chown pitfall (issue #23)
 
-The wizard seeds each sandbox's credentials via the **interactive login flow**
-(`sbx run … --` → the operator runs `gh auth login` and the agent login *inside*
-the container), which writes files already owned by the container's `agent`
-user. That double interactive login is the most friction-heavy onboarding step,
-so a scripted alternative — copying host credentials in with `sbx cp` — is
-tempting. **It has a uid trap: files placed with `sbx cp` land owned by the host
-uid** (e.g. `501:dialout`), **not** the container's `agent` user, so the agent
-process cannot read them. `gh` inside the box then fails with `permission
-denied` on `hosts.yml`, and the agent CLI likewise cannot read its credential
-file — a failure that looks like "not logged in" even though the bytes are
-present.
+The wizard seeds each sandbox's credentials in two separate steps (issue #53).
+The **agent CLI login** (`claude`/`codex`) still runs through the
+**interactive TUI attach** (`sbx run … --` → the operator logs into the agent
+*inside its own TUI*, not a shell, and leaves via its exit gesture — see
+below). **`gh auth login` no longer runs inside that TUI.** It is dispatched
+as its own non-interactive step, `sbx exec "$sbx_name" gh auth login`, right
+after the TUI session closes. Both paths write credentials already owned by
+the container's `agent` user (`sbx exec`, like the TUI attach, runs as `agent`
+by default), so neither reintroduces the uid trap described below.
+
+That interactive agent-CLI login is still the most friction-heavy onboarding
+step, so a scripted alternative — copying host credentials in with `sbx cp` —
+is tempting. **It has a uid trap: files placed with `sbx cp` land owned by the
+host uid** (e.g. `501:dialout`), **not** the container's `agent` user, so the
+agent process cannot read them. `gh` inside the box then fails with
+`permission denied` on `hosts.yml`, and the agent CLI likewise cannot read its
+credential file — a failure that looks like "not logged in" even though the
+bytes are present.
 
 Any documented or scripted `sbx cp`-based seeding **must** fix ownership
 afterward, per copied path:
@@ -246,13 +253,64 @@ sbx cp <host-path> <sbx>:<container-path>
 sbx exec -u root <sbx> chown -R agent <container-path>
 ```
 
-Until such a scripted path is verified end-to-end (chown included), the wizard's
-interactive per-sandbox login remains the only supported seeding method; it
-avoids the pitfall because the credentials are written by `agent` in the first
-place. The engine drives sandboxes only with `sbx exec <sandbox> <agent>
-<argv>` (non-interactive dispatch, above) and `sbx stop`; `sbx run --name … --`
-remains only as the operator's interactive attach shape for that login flow. The
-engine never uses `sbx cp`.
+Until such a scripted path is verified end-to-end (chown included), the
+wizard's interactive TUI login remains the only supported seeding method for
+the **agent CLI's own** credentials; it avoids the pitfall because the
+credentials are written by `agent` in the first place. `gh`'s credentials no
+longer need that path at all: `sbx exec "$sbx_name" gh auth login` (below)
+seeds them non-interactively, also as `agent`, with no `sbx cp` or chown step.
+The engine drives sandboxes only with `sbx exec <sandbox> <agent> <argv>`
+(non-interactive dispatch, above) and `sbx stop`; `sbx run --name … --`
+remains only as the operator's interactive attach shape for the agent-CLI
+login. The engine never uses `sbx cp`.
+
+### `sbx exec "$sbx_name" gh auth login` — wizard `gh` seeding (issue #53)
+
+Verified with `gh` 2.92.0, read-only against the CLI's own documented
+behavior plus a live non-interactive invocation (no sandbox involved): a bare
+`gh auth login` run with **non-interactive stdin** (exactly what `sbx exec`
+gives it — no pty allocated) **skips the arrow-key survey selectors**
+(host/protocol/auth-method prompts), **defaults to github.com**, and goes
+straight to the **web device flow** — it prints the one-time code and URL,
+then polls for completion **without reading stdin again**. That makes it safe
+to run through a non-pty `sbx exec`, unlike a prompt that blocks on a TTY
+read:
+
+```
+sbx exec "$sbx_name" gh auth login
+```
+
+- `sbx exec` defaults to the container's `agent` user (same as the
+  interactive TUI attach above), so `gh` writes `hosts.yml` owned by `agent` —
+  this does **not** reintroduce the uid/chown pitfall from issue #23.
+- The wizard's `login_and_verify` runs this only when `is_interactive` (there
+  is a human present to read the printed device code and complete the web
+  flow) and treats a non-zero exit as **non-fatal** (`|| warn`): the outside
+  `sbx exec "$sbx_name" gh auth status` probe (above) is the real pass/fail
+  gate, run afterward.
+
+### `wc_agent <agent> exit_gesture` — leaving the agent TUI (issue #53)
+
+`sbx run --name … --` (above) attaches straight into the agent's own TUI —
+there is no shell, so a bare `exit` does nothing useful. Each agent has its
+own slash command to leave the session, exposed via a new `wc_agent <agent>
+exit_gesture` op:
+
+| agent | exit gesture | how verified |
+| --- | --- | --- |
+| `claude` | `/exit` | the `claude` binary itself contains the `/exit` slash-command (read-only, no live session) |
+| `codex` | `/quit` | codex 0.144.x exposes a `fixed.quit` action / `/quit` slash command (read-only, no live session) |
+
+Neither gesture is the shell builtin `exit`, and neither is a bare Enter —
+codex in particular can land on an update/menu prompt on open ("1. Update now
+/ 2. Skip … Press enter to continue"), where a reflexive Enter can trigger
+`Update now` instead of leaving the session, so the wizard's step-6 checklist
+warns against it explicitly. The `codex` verification above observed 0.144.x
+(installed on the verification host); the `## Verified versions` table at the
+top of this document still pins `codex-cli 0.142.4` from the 2026-07-15
+argv/token-reporting pass — that entry is about the `codex exec` argv/token
+shapes, unaffected by the version bump, and is left as-is here since this
+exit-gesture fact alone does not re-verify the whole table.
 
 ## `claude` — implement phase (headless)
 

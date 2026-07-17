@@ -269,6 +269,37 @@ tc_wizard_verifies_agent_and_gh_auth_from_outside() {
   assert_contains "$j" "sbx exec testrepo-afk-review gh auth status"
 }
 
+# Issue #53: `sbx run --name … --` attaches STRAIGHT INTO the agent TUI — there
+# is no shell, so the old checklist ("in the shell that opens ... 3. exit") was
+# wrong on every count: `gh auth login` cannot run inside a TUI, and a bare
+# "exit" is not how you leave one. Worse, codex can open on an update/menu
+# prompt ("1. Update now / 2. Skip"), where a muscle-memory Enter silently
+# upgrades codex inside the loop sandbox. The step-6 checklist text (printed
+# unconditionally, so this needs no interactive stdin) must reflect the TUI
+# reality, name each agent's real exit gesture, and warn against a blind Enter.
+tc_wizard_step6_instructions_match_agent_tui() {
+  setup="$(install_with_fixture)"
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  # Must NOT claim a shell opens, or tell the operator to run gh auth login
+  # inside it — sbx run drops straight into the agent TUI.
+  assert_not_contains "$out" "In the shell that opens" "no longer implies sbx run opens a shell"
+  # Must warn against blindly pressing Enter at an agent update/menu prompt.
+  assert_contains "$out" "do NOT press Enter" "warns against a blind Enter at an update/menu prompt"
+  # Bind the exit-gesture check to each phase's own block, not the output as a
+  # whole — the fixture config runs claude on implement and codex on review
+  # (tests/lib/harness.sh), so a swapped mapping (claude -> /quit, codex ->
+  # /exit) would still pass an unscoped `assert_contains "$out" "/exit"`
+  # because both phases run and both strings appear SOMEWHERE. Slice on each
+  # phase's own "[phase] sandbox: ..." header (login_and_verify's first
+  # printed line) so each assertion is checked against only that phase's text.
+  implement_block="${out%%\[review\] sandbox:*}"
+  review_block="${out#*\[review\] sandbox:}"
+  assert_contains "$implement_block" "/exit" "claude (implement phase) names /exit"
+  assert_not_contains "$implement_block" "/quit" "claude (implement phase) does not name /quit"
+  assert_contains "$review_block" "/quit" "codex (review phase) names /quit"
+  assert_not_contains "$review_block" "/exit" "codex (review phase) does not name /exit"
+}
+
 tc_wizard_creates_three_afk_labels() {
   setup="$(install_with_fixture)"
   WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1

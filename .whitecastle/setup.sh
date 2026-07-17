@@ -479,18 +479,30 @@ create_sandbox() {
 
 # Print the login checklist, drop the operator into the sandbox (interactive
 # only), then prove the logins from OUTSIDE the sandbox.
+#
+# `sbx run --name … --` (below) attaches STRAIGHT INTO the agent's own TUI —
+# sbx does not spawn a shell (issue #53), so the checklist must say so: `gh
+# auth login` cannot be typed inside that TUI, and the way out of it is each
+# agent's own exit gesture (`wc_agent … exit_gesture`), never a bare "exit".
+# codex in particular can land on an update/menu prompt ("1. Update now / 2.
+# Skip … Press enter to continue") on open, where a reflexive Enter silently
+# upgrades codex inside the loop sandbox — call that out explicitly.
 login_and_verify() {
   phase="$1"
   sbx_name="$(sandbox_for "$phase")"
   agent="$(agent_for "$phase")"
   cred="$(wc_agent "$agent" credfile)"
+  exit_gesture="$(wc_agent "$agent" exit_gesture)"
 
   say ""
   say "  [$phase] sandbox: $sbx_name (agent: $agent)"
-  say "    In the shell that opens, complete BOTH logins, then exit:"
-  say "      1. log into $agent  (run \`$agent\` and follow its login flow)"
-  say "      2. gh auth login    (choose GitHub.com -> device flow)"
-  say "      3. exit"
+  say "    \`sbx run\` attaches straight into the $agent TUI — there is no shell:"
+  say "      1. log into $agent  (follow its login flow inside the TUI)"
+  say "      2. leave the TUI with $exit_gesture  (not \"exit\" — that is a shell command)"
+  warn "    if $agent opens on an update/menu prompt (e.g. \"1. Update now / 2. Skip\"),"
+  warn "    do NOT press Enter out of habit — a blind Enter can select \"Update now\" and"
+  warn "    upgrade $agent inside the sandbox as a side effect."
+  say "    gh auth login is separate and does not run inside that TUI (below)."
   if is_interactive; then
     say "    (Ctrl+C exits the sandbox shell without aborting setup)"
     pause "    Press Enter to open the $sbx_name sandbox..."
@@ -510,9 +522,17 @@ login_and_verify() {
     trap ':' INT
     sbx run --name "$sbx_name" -- || warn "    interactive sbx session exited non-zero"
     trap - INT
-    pause "    Press Enter once you have logged in and exited..."
+    pause "    Press Enter once you have logged into $agent and left with $exit_gesture..."
+    say "    gh auth login (choose GitHub.com -> device flow):"
+    # sbx run is not an option here either: per the OUTSIDE-verification comment
+    # below, `sbx run --name X -- <cmd>` hands <cmd> to the sandbox's BAKED
+    # AGENT as argv, so it would run "$agent gh auth login", never gh itself.
+    # sbx exec is the only primitive that names gh explicitly; it does not
+    # allocate a pty, but gh's device flow (print a URL+code, then poll) never
+    # needs one, so the wizard's own inherited stdin/stdout carry it fine.
+    sbx exec "$sbx_name" gh auth login || warn "    gh auth login exited non-zero — verified below"
   else
-    say "    (non-interactive: skipping the interactive login shell)"
+    say "    (non-interactive: skipping the interactive TUI login)"
   fi
 
   # Verify from outside: agent credentials present, and gh authenticated, both
