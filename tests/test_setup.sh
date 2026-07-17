@@ -570,6 +570,83 @@ tc_wizard_creates_config_before_clock() {
   assert_file_exists "$WC_CONFIG"
 }
 
+# --- config round-trip: optional keys must survive a wizard rewrite (issue #52) -
+#
+# write_config only ever runs from collect_config, which is a no-op whenever
+# is_interactive() is false — always, under this hermetic harness (WC_ASSUME_YES
+# is set, there is no tty). So the round-trip bug #52 fixes (a re-run's rewrite
+# silently dropping SELF_HOSTED/IMPLEMENT_AGENT_ARGS/REVIEW_AGENT_ARGS) can never
+# be reproduced by driving setup.sh as a black-box subprocess the way every other
+# test in this file does — there is no interactive re-run to trigger. To make the
+# round-trip itself directly testable, setup.sh's `main "$@"` dispatch is guarded
+# to run only when the script is EXECUTED, not sourced (see setup.sh's closing
+# lines), so a test can `.` the installed setup.sh and call the same functions
+# collect_config calls — preserve_config_value and write_config — without any
+# wizard/doctor side effect from the sourcing itself. This is the one deliberate
+# exception to this file's black-box-subprocess convention, scoped to exactly
+# the seam is_interactive() otherwise makes untestable.
+source_installed_setup() {
+  # shellcheck disable=SC1090  # dynamic path into the throwaway test world
+  . "$1"
+}
+
+# An operator hand-sets SELF_HOSTED and the AGENT_ARGS pass-through knobs, then
+# re-runs the wizard. write_config's rewrite (fed by collect_config's
+# preserve_config_value seeding) must reproduce all three, not just the
+# required keys.
+tc_write_config_preserves_hand_set_self_hosted_and_agent_args() {
+  setup="$(wc_install_payload)"
+  wc_set_config SELF_HOSTED "true"
+  wc_set_config IMPLEMENT_AGENT_ARGS "--reasoning-effort low"
+  wc_set_config REVIEW_AGENT_ARGS "--extra-flag"
+
+  source_installed_setup "$setup"
+  load_config
+  SELF_HOSTED="$(preserve_config_value SELF_HOSTED false)"
+  IMPLEMENT_AGENT_ARGS="$(preserve_config_value IMPLEMENT_AGENT_ARGS "")"
+  REVIEW_AGENT_ARGS="$(preserve_config_value REVIEW_AGENT_ARGS "")"
+  write_config
+
+  content="$(cat "$WC_CONFIG")"
+  assert_contains "$content" 'SELF_HOSTED="true"' "a hand-set SELF_HOSTED=true survives write_config's rewrite"
+  assert_contains "$content" 'IMPLEMENT_AGENT_ARGS="--reasoning-effort low"' "IMPLEMENT_AGENT_ARGS survives the rewrite"
+  assert_contains "$content" 'REVIEW_AGENT_ARGS="--extra-flag"' "REVIEW_AGENT_ARGS survives the rewrite"
+}
+
+# With no existing value to preserve, preserve_config_value falls back to the
+# given default — SELF_HOSTED defaults to "false" (matching config.example),
+# never blank and never "true" by surprise; the other pass-through knobs
+# default to empty, same as today.
+tc_preserve_config_value_defaults_when_key_absent() {
+  setup="$(wc_install_payload)"   # default test config carries no SELF_HOSTED/AGENT_ARGS keys
+  source_installed_setup "$setup"
+  load_config
+  assert_eq "$(preserve_config_value SELF_HOSTED false)" "false" \
+    "SELF_HOSTED defaults to false when absent from config"
+  assert_eq "$(preserve_config_value IMPLEMENT_AGENT_ARGS "")" "" \
+    "IMPLEMENT_AGENT_ARGS defaults to empty when absent from config"
+}
+
+# write_config always emits SELF_HOSTED, so a re-run's config carries it even
+# when the operator never touched it (the historical bug: it was omitted
+# entirely, so re-running silently erased whatever value was there).
+tc_write_config_always_emits_self_hosted_key() {
+  setup="$(wc_install_payload)"
+  source_installed_setup "$setup"
+  load_config
+  # write_config (defined in the dynamically-sourced setup.sh) reads all three
+  # by name, so shellcheck can't see the use across the `.` boundary.
+  # shellcheck disable=SC2034
+  SELF_HOSTED="$(preserve_config_value SELF_HOSTED false)"
+  # shellcheck disable=SC2034
+  IMPLEMENT_AGENT_ARGS="$(preserve_config_value IMPLEMENT_AGENT_ARGS "")"
+  # shellcheck disable=SC2034
+  REVIEW_AGENT_ARGS="$(preserve_config_value REVIEW_AGENT_ARGS "")"
+  write_config
+  assert_contains "$(cat "$WC_CONFIG")" 'SELF_HOSTED="false"' \
+    "write_config emits SELF_HOSTED even on a config that never had one"
+}
+
 # A blank REQUIRED value (not just REPO_URL) stops the wizard before any mutation.
 # (Verification deliberately has no such key — no config knob at all: the prompts
 # instruct discovery from the target repo, covered by the invocation tests.)
