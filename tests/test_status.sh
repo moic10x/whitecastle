@@ -153,8 +153,8 @@ tc_status_reports_no_blocked_issues() {
   assert_contains "$out" "blocked (AFK:blocked): none"
 }
 
-# A RETRY tick (issue #54) is a verdict-less transient failure that never
-# relabels anything, so it must never be counted among label_prefix:blocked
+# A RETRY tick (issue #54) is a verdict-less transient failure that the engine
+# does not itself act on, so it must never be counted among label_prefix:blocked
 # issues. blocked_issue_summary only ever reflects the AFK:blocked label
 # query, never log content — a RETRY log sitting in the log dir changes
 # nothing about the reported blocked count, and the last-tick line still

@@ -289,9 +289,11 @@ tc_nonempty_queue_prepares_fresh_clone() {
 
 # A transcript with NO parseable LOOP_STATUS line, paired with a non-zero `sbx
 # exec` exit code (the agent process died mid-run — e.g. a transient
-# overloaded-API HTTP 529), is a retryable transient failure, not a
-# human-needed BLOCKED: the next tick just retries on its own, no operator
-# action and no GitHub state change.
+# overloaded-API HTTP 529), is inferred as a retryable failure, not a
+# human-needed BLOCKED: the next tick just retries on its own with no operator
+# action. The non-zero-exit-without-a-verdict signal is only a proxy for "the
+# agent died before doing work" — the engine does not verify GitHub state (see
+# LOOP_STATUS in CONTEXT.md).
 tc_verdictless_nonzero_exit_yields_retry() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"

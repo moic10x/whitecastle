@@ -97,12 +97,15 @@ instead of ping-ponging.
 **LOOP_STATUS**:
 The greppable last line of every tick's log — `DONE`, `CLEAN`, `IDLE`, `BLOCKED`,
 or `RETRY` — the only signal the operator and clock ever read. `BLOCKED` means a
-human is needed. `RETRY` (issue #54) marks a verdict-less tick — the agent
-transcript has no parseable `LOOP_STATUS:` line — that also exited non-zero,
-e.g. a transient infra error like an overloaded-API HTTP 529: rather than
-paging a human as `BLOCKED` would, the tick is left for the next trigger to
-retry, with no operator action and no GitHub state change. A verdict-less
-transcript that exited zero is still `BLOCKED`.
+human is needed. `RETRY` (issue #54) is *inferred* when a tick's agent transcript
+has no parseable `LOOP_STATUS:` line AND the agent process exited non-zero — e.g.
+a transient infra error like an overloaded-API HTTP 529 that kills the agent
+before it emits a verdict. Rather than page a human as `BLOCKED` would, the tick
+is left for the next trigger to retry with no operator action. The
+non-zero-exit-without-a-verdict signal is only a *proxy* for "the agent died
+before doing any work": the engine does NOT verify that GitHub state is actually
+unchanged, so `RETRY` is a best-effort inference, not a guarantee that nothing
+was mutated. A verdict-less transcript that exited zero is still `BLOCKED`.
 
 **Operator**:
 The human who runs setup, watches LOOP_STATUS, merges PRs, and pauses the clock.
