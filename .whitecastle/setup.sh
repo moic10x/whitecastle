@@ -492,8 +492,24 @@ login_and_verify() {
   say "      2. gh auth login    (choose GitHub.com -> device flow)"
   say "      3. exit"
   if is_interactive; then
+    say "    (Ctrl+C exits the sandbox shell without aborting setup)"
     pause "    Press Enter to open the $sbx_name sandbox..."
+    # Scoped INT trap (issue #51): the terminal delivers Ctrl+C to the whole
+    # foreground process group, which includes THIS script, not just the
+    # attached `sbx run` TUI. A non-interactive bash has no default SIGINT
+    # protection around a foreground child, so an un-trapped Ctrl+C killed the
+    # wizard mid-step-6 -- after step 2 had already rewritten config. Install a
+    # no-op INT handler for the duration of the attach only: bash resets a
+    # trapped (non-ignored) signal to its default disposition on exec, so the
+    # `sbx run` child still receives and can act on Ctrl+C normally, while
+    # this script's own SIGINT is caught by the no-op handler and it survives.
+    # (`trap '' INT` would NOT work here: SIG_IGN is inherited across exec on
+    # bash 3.2, so the child would ignore Ctrl+C too.) Restore INT to its
+    # default disposition immediately after so Ctrl+C keeps working everywhere
+    # else in the wizard.
+    trap ':' INT
     sbx run --name "$sbx_name" -- || warn "    interactive sbx session exited non-zero"
+    trap - INT
     pause "    Press Enter once you have logged in and exited..."
   else
     say "    (non-interactive: skipping the interactive login shell)"
