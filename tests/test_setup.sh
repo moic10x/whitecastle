@@ -293,14 +293,42 @@ tc_wizard_warns_when_no_ci_workflows() {
   assert_file_exists "$(plist)" "a repo with no CI still completes the wizard (clock installed)"
 }
 
-# A non-empty workflows response is reported as an ok line, with no CI warning.
-tc_wizard_reports_ok_when_ci_workflows_present() {
+# Workflows exist AND the repo requires checks to merge: the ok line names the
+# required contexts, because those are what the review phase gates on.
+tc_wizard_reports_merge_gate_when_required_checks_present() {
   setup="$(install_with_fixture)"
-  printf '.github/workflows/ci.yml\n.github/workflows/lint.yml\n' | wc_stub_stdout_sub gh api
+  printf '.github/workflows/ci.yml\n.github/workflows/lint.yml\n' | wc_stub_stdout_endpoint gh api workflows
+  printf 'test\n' | wc_stub_stdout_endpoint gh api required_status_checks
   out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
-  assert_contains "$out" "workflow(s) run on" "reports CI is present"
   assert_not_contains "$out" "no GitHub CI workflows found" "no CI warning when workflows exist"
+  assert_not_contains "$out" "none are required to merge" "no gate warning when a gate exists"
   assert_file_exists "$(plist)" "wizard completes"
+  assert_contains "$out" "merge gate requires: test" "reports the gate's required contexts"
+}
+
+# A Pro-gated (or otherwise erroring) protection endpoint prints its JSON error
+# body to STDOUT: the probe must discard failed calls' output, not read the 403
+# body as required-check contexts and report a phantom merge gate.
+tc_wizard_gate_probe_ignores_error_bodies() {
+  setup="$(install_with_fixture)"
+  printf '.github/workflows/ci.yml\n' | wc_stub_stdout_endpoint gh api workflows
+  printf '{"message":"Upgrade to GitHub Pro","status":"403"}\n' | wc_stub_stdout_endpoint gh api required_status_checks
+  wc_stub_exit_endpoint gh api required_status_checks 1
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  assert_not_contains "$out" "merge gate requires" "a 403 body is not a merge gate"
+  assert_file_exists "$(plist)" "wizard completes"
+  assert_contains "$out" "none are required to merge" "falls back to the no-gate warning"
+}
+
+# Workflows exist but nothing is required to merge (no branch protection, no
+# ruleset): a distinct WARN says the review phase falls back to raw check runs.
+tc_wizard_warns_when_workflows_but_no_merge_gate() {
+  setup="$(install_with_fixture)"
+  printf '.github/workflows/ci.yml\n' | wc_stub_stdout_endpoint gh api workflows
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  assert_not_contains "$out" "no GitHub CI workflows found" "no missing-CI warning when workflows exist"
+  assert_file_exists "$(plist)" "a gateless repo still completes the wizard"
+  assert_contains "$out" "none are required to merge" "warns that no merge gate exists"
 }
 
 tc_wizard_installs_launchd_clock_pointing_at_engine() {
