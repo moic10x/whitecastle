@@ -8,7 +8,11 @@ description: Drive an interactive CLI through a real PTY (tmux) — read the scr
 `wc-tty.sh` (this directory) runs a command in a detached tmux session on a
 private socket (`tmux -L wcqa`), so the command sees a real pty on stdin:
 `[ -t 0 ]` is true, prompts appear, pauses wait. The pane survives the
-command's exit and prints `[wc-tty] exited <code>`.
+command's exit and prints `[wc-tty] exited <code>`. This holds even if the
+command is interrupted with `key <sess> C-c`: the command runs in its own
+process group, so Ctrl-C only signals it, never the wrapper — the marker
+still prints and the pane/session/server all survive, so the final screen
+stays inspectable.
 
 ## Primitives
 

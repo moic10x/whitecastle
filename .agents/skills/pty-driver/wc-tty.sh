@@ -70,11 +70,22 @@ case "$cmd" in
     t kill-session -t "=$sess:" 2>/dev/null || true
     # Wrap the command so the pane survives its exit (with the exit code
     # printed on screen) instead of vaporizing the session and its output.
+    # `set -m` turns on job control so the command runs in its OWN process
+    # group and becomes the pty's foreground group: Ctrl-C/SIGINT from the
+    # terminal then lands on that group only, not on this wrapper shell, so
+    # the wrapper always falls through to `ec=$?` and prints the marker
+    # (setsid would do the same job but is absent on macOS).
     cmdstr=""
     for a in "$@"; do cmdstr="$cmdstr $(printf '%q' "$a")"; done
-    wrapped="$cmdstr; ec=\$?; printf '\\n[wc-tty] exited %d\\n' \"\$ec\"; exec sleep 86400"
+    wrapped="set -m; $cmdstr; ec=\$?; printf '\\n[wc-tty] exited %d\\n' \"\$ec\"; exec sleep 86400"
     # 200x50 pane: wide enough that prompts don't wrap, tall enough to capture.
     t new-session -d -s "$sess" -x 200 -y 50 ${envargs[@]:+"${envargs[@]}"} bash -c "$wrapped"
+    # Defense-in-depth, set right after the session (and so the server)
+    # exists — a global set-option errors out on a not-yet-running server.
+    # This alone does NOT print the exit marker above; it only stops tmux
+    # from closing the pane the instant its process exits, in case the
+    # wrapper shell itself is ever killed outright.
+    t set-option -g remain-on-exit on
     printf 'started session %s\n' "$sess"
     ;;
   send)
