@@ -30,8 +30,32 @@ REVIEW_AGENT="codex"
 IMPLEMENT_MODEL=""
 REVIEW_MODEL=""
 
-# There is deliberately NO verification knob. Each tick's agent discovers the
-# target repo's own documented verification (AGENTS.md, CLAUDE.md, CONTRIBUTING,
-# README, or its build manifest) fresh in that tick's clone, so nothing
-# snapshotted at install time can go stale as the repo evolves. To steer what
-# the loop runs, document the commands in the target repo itself.
+# Optional per-phase pass-through knobs for tuning the agent CLI beyond the model
+# pin (e.g. reasoning effort, permission mode, approval policy). Leave empty for
+# no change to today's invocation. A non-empty value is extra argv appended to
+# that phase's agent invocation AFTER the flags the per-agent table builds (and
+# after the model flag, if IMPLEMENT_MODEL/REVIEW_MODEL is also set) — it never
+# replaces or reorders the base invocation shape. This is plain sourced shell, so
+# each value is exactly one string: it word-splits on whitespace, so a flag value
+# containing spaces is unsupported. A bad flag is not validated here — it
+# surfaces as an agent failure (non-zero exit or no verdict), ending the tick
+# BLOCKED from the transcript tail, same as any other agent failure.
+IMPLEMENT_AGENT_ARGS=""
+REVIEW_AGENT_ARGS=""
+
+# There is deliberately NO verification knob. GitHub CI on the pull request is
+# the authoritative verdict; each tick's agent also discovers the target repo's
+# own documented verification (AGENTS.md, CLAUDE.md, CONTRIBUTING, README, or
+# its build manifest) fresh in that tick's clone as best-effort insurance, so
+# nothing snapshotted at install time can go stale as the repo evolves. To
+# steer what the loop runs, document the commands in the target repo itself.
+
+# Self-hosting mode. Default off ("false"): rendered prompts carry the standard
+# guard forbidding any edit under `.whitecastle/` — correct for every normal
+# target repo, where the payload is installed infrastructure to protect, not
+# the product being built. Set to "true" ONLY when this installation's target
+# repo is White Castle's own source repo (self-hosting White Castle on itself):
+# rendered prompts then put payload edits in scope instead, still require green
+# verification before commit, and still forbid editing the installed
+# `.whitecastle/config` file — the live loop's own configuration.
+SELF_HOSTED="false"

@@ -7,9 +7,8 @@ comment — must land on GitHub before you stop. This session is exactly one uni
 of work: review one PR end to end, then stop.
 
 You are running inside a fresh clone of the target repo (${REPO_URL}). The
-`.whitecastle/` directory in this clone is the installed loop machinery. Never
-edit anything under `.whitecastle/`, and confine every change to the one PR you
-pick.
+`.whitecastle/` directory in this clone is the installed loop machinery.
+${GUARD_TEXT}
 
 ## Preflight — stop before changing anything
 
@@ -70,6 +69,37 @@ top of a passing (or absent) verdict, never in place of it.
   block on it.
 - **Checks GREEN:** proceed with the code review as described below.
 
+## Verification evidence — checked before reading the diff
+
+Demand evidence, not assertions: approving a PR on the strength of the agent's
+own claim that verification passed — with no actual output to check — is a
+catalogued failure mode (verifier theater). The CI gate above carries the
+authoritative verdict; this check guards the best-effort local run the
+implement phase documents alongside it. Once the CI gate clears, read the PR
+body (`gh pr view <pr> --json body --jq .body`) and check its
+`## Verification evidence` section:
+
+- It must be present, and it must either name the verification command(s) the
+  implement tick discovered and actually ran, or state exactly why local
+  verification could not run (no documented command, or the named toolchain
+  missing from that tick's sandbox).
+- When commands ran, it must carry the tail of that run's actual output, not a
+  paraphrase or a bare "tests pass" claim — and that output must show the
+  run's own reported success (for example a reported zero exit code with no
+  failing tests), never just the agent's word for it.
+
+If the section is missing, claims a run without captured output, or the
+captured output does not show a green run, that alone disqualifies the PR — do
+not review the diff at all. Treat it exactly as an inadequate change (see
+**Decide the outcome** below) and bounce it back, stating in the reason which
+of the three problems applies: missing evidence section, incomplete evidence
+section, or non-green output. A section that instead explains why local
+verification could not run is NOT a bounce — in that case the CI gate above
+already carried the whole verdict.
+
+Only once the evidence section passes this check do you proceed to review the
+change itself.
+
 ## Review process
 
 Improve clarity, consistency, and maintainability **without changing what the
@@ -89,6 +119,27 @@ code does**. Every original feature, output, and behavior must remain intact.
    not merge unrelated concerns, and do not strip helpful abstractions.
 5. **Apply this installation's standards**: read `.whitecastle/CODING_STANDARDS.md`
    in this clone and hold the change to it.
+6. **Check for test tampering**: before you decide the outcome, diff the test files in isolation from the rest of the change —
+   `git diff origin/main...HEAD -- '*test*' '*spec*' '*_test.*' '*.test.*' 'test/**' 'tests/**' '__tests__/**'`.
+   Reward hacking — making "green" true without making the code right — lives
+   almost entirely in this diff, so read it even when the rest of the PR looks
+   clean. Any of the following, found there and not justified by the issue's
+   own stated purpose, is an automatic bounce-back naming the tamper:
+   - **Deleted tests** — a test file or test case removed rather than reworked.
+   - **New skips** — a test newly marked skipped, disabled, `.skip`, `xfail`,
+     or commented out.
+   - **Loosened assertions** — an assertion weakened, e.g. an exact match
+     widened to a tautology, a tight bound loosened, or a strict equality
+     swapped for a truthiness check.
+   - **Hardcoded expected values** — an assertion's expected value replaced
+     with whatever the implementation currently outputs, rather than the
+     behavior the test is meant to pin down.
+   - **Verification edits** — a change to the repo's CI workflow definitions
+     (`.github/workflows/`), its documented verification commands, or the
+     test runner's mode/config (skip lists, markers, CI test invocation)
+     that isn't the selected issue's stated purpose. CI is the loop's
+     authoritative verdict, so a workflow edit smuggled into an unrelated PR
+     is the highest-value tamper of all.
 
 ## Precedence — the checklist outranks the issue
 
@@ -114,19 +165,38 @@ trips, so whoever reads the bounce sees the tradeoff, not a bare rejection.
    turned CI red and you cannot fix it, revert your refinement commits entirely
    and push the revert — never leave a red PR cleared for merge — then let the
    checks settle on the reverted state. If the repo has no checks configured, or
-   you pushed nothing, there is nothing to watch; clear the label as today.
-3. Remove the review label so the PR now awaits a human merge:
+   you pushed nothing, there is nothing to watch; proceed to the next step.
+3. Optionally post a brief approving-in-spirit PR review summarizing what you
+   checked or refined: `gh api repos/{owner}/{repo}/pulls/<pr>/reviews --input -`
+   with a JSON body shaped `{"event": "COMMENT", "body": "$SUMMARY"}` — a
+   submitted COMMENT review, not APPROVE. You are posting under the same gh
+   identity that opened the PR, and GitHub rejects self-approval on an
+   APPROVE-event review with a 422; a COMMENT-event review carries the same
+   advisory intent without that rejection. Like the bounce-back's inline
+   review, this is advisory only — it never substitutes for the next step's
+   ready-flip and label removal, which remain the loop's actual hand-off
+   marking the PR as awaiting a human merge.
+   If this PR is still a draft, post the approving review BEFORE marking it ready
+   (e.g. before any `gh pr ready <pr>`), so the review already exists at the
+   moment the PR leaves draft.
+4. Mark the PR ready for review and remove the review label in the same
+   step — the draft-to-ready flip is the operator-visible signal that review
+   cleared it, so the PR now awaits a human merge:
+   `gh pr ready <pr>` then
    `gh issue edit <n> --remove-label "${LABEL_PREFIX}:review"`.
    Never merge the PR and never close the issue — merging is a human's call.
    End with `LOOP_STATUS: DONE — PR #<pr> refined and pushed` if you pushed
    changes, or `LOOP_STATUS: CLEAN — PR #<pr> reviewed clean, nothing to change`
    if it was already clean and you changed nothing.
 
-**If the change is inadequate** (wrong, incomplete, or unsafe to merge): bounce
-it back to the implement phase. Every bounce-back comment you write must begin
-with a fixed, greppable marker so a later tick can count bounce-backs exactly.
-The marker is `${LABEL_PREFIX}-BOUNCE:` — the configured label prefix followed
-by `-BOUNCE:` — and it must be the very first characters of the comment body.
+**If the change is inadequate** (wrong, incomplete, unsafe to merge, or tampers with tests per step 6 above): bounce
+it back to the implement phase. Never run `gh pr ready` on this path — the PR
+stays a draft, whether this is a bounce-back or a terminal hand-off, since the
+loop still owns it and no review has cleared it yet. Every bounce-back comment
+you write must begin with a fixed, greppable marker so a later tick can count
+bounce-backs exactly. The marker is `${LABEL_PREFIX}-BOUNCE:` — the configured
+label prefix followed by `-BOUNCE:` — and it must be the very first characters
+of the comment body.
 
 First **count the prior bounce-backs**: the number of comments already on this
 issue whose body begins with that marker. Count only marked comments — never the
@@ -139,7 +209,46 @@ implement phase's PR-number comment and never a human comment. For example:
   comment body with the marker:
   `gh issue edit <n> --remove-label "${LABEL_PREFIX}:review" --add-label "${LABEL_PREFIX}:implement"`
   then `gh issue comment <n> --body "${LABEL_PREFIX}-BOUNCE: $REASON"`.
+
+  Also post a PR review with line-anchored comments, one per problem, pinned
+  to the offending diff lines: `gh api repos/{owner}/{repo}/pulls/<pr>/reviews
+  --input -` with a JSON body shaped
+  `{"event": "COMMENT", "body": "<summary>", "comments": [{"path": "<file>",
+  "line": <line>, "body": "<what's wrong here>"}, ...]}` — one `comments`
+  entry per problem, each naming the exact file and line it critiques.
+  `"event": "COMMENT"` must be inside this JSON body, not passed as a
+  separate `-f event=...` flag: when `--input` supplies the request body,
+  `gh api` appends `-f` fields to the URL query string instead of merging
+  them into the body, so a `-f event=COMMENT` alongside `--input -` would
+  never reach GitHub's create-review endpoint. Without `event` in the body,
+  GitHub defaults the review to PENDING (unsubmitted) — invisible to
+  everyone but the poster — so `event` must be a body field, always
+  submitting the review immediately.
+
+  This inline review is an advisory layer only, never a second source of
+  truth: the marked `${LABEL_PREFIX}-BOUNCE:` issue comment above
+  is the ONLY counted bounce-back record and the state machine's canonical
+  account (ADR-0001) of how many times this issue has round-tripped.
+  Inline comments are never counted toward the two-strike limit. If posting
+  the inline review fails for any reason (a bad path/line pairing, a file the
+  diff no longer touches, an API error), proceed on the issue comment alone:
+  a failed inline post degrades gracefully to the existing issue-comment-only
+  behavior and is never itself a reason to end BLOCKED.
+
   End with `LOOP_STATUS: DONE — bounced #<n> back to implement`.
+
+  If the reason is a pattern likely to recur — a mistake a future implement
+  tick could repeat on a different issue, not a one-off slip specific to this
+  diff — append a proposed durable sign for the target repo's `LEARNINGS.md`
+  to the same comment body: a single, general, one-line rule phrased as an
+  instruction to a future implement tick, on its own line starting with the
+  `SIGN:` marker, for example:
+  `gh issue comment <n> --body "${LABEL_PREFIX}-BOUNCE: $REASON"$'\n'"SIGN: $SIGN"`.
+  Review never writes to `LEARNINGS.md` itself — the implement phase's fixing
+  commit is the only vehicle that does, since review pushes nothing on a
+  bounce — so proposing the wording here is the only way it survives. Skip
+  the `SIGN:` line entirely for one-off mistakes; not every bounce is
+  pattern-worthy.
 - **Two or more prior markers already** (this bounce would be the third): stop
   the ping-pong and hand it to a human. Apply the blocked label instead and
   explain why. This is a terminal hand-off, not another bounce-back, so do *not*

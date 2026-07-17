@@ -65,3 +65,32 @@ harder for an operator to eyeball and no cheaper to query) and a dedicated
 per-bounce label like `AFK:bounced-once`/`AFK:bounced-twice` (pollutes the label
 namespace and multiplies the state machine's states). A plain-text prefix is the
 lightest thing that is both human-visible and exactly greppable.
+
+## Amendment: the same marker guard, mirrored onto the implement phase
+
+The two-strike rule fixed review's ping-pong, but implement has the matching
+failure mode from the other direction. An implement tick that ends `BLOCKED`
+already relabels its issue away from `${LABEL_PREFIX}:implement` (so a single
+trigger cannot immediately re-pick and re-block it), but nothing stopped the
+same issue being relabeled back to `${LABEL_PREFIX}:implement` — an operator
+believing the underlying blocker was fixed — and blocking again on the next
+attempt, and the one after that, indefinitely. Each attempt is a full tick: a
+clone, a sandbox, an agent invocation, burning tokens on the same stuck issue
+every trigger while starving the rest of the queue (issue #34).
+
+We mirror the review phase's fix exactly, with its own marker so the two
+counts never collide: `${LABEL_PREFIX}-STUCK:` as the first characters of
+every implement-phase blocker comment (a dependency block, missing context, or
+an unrecoverable test failure). Before doing any implementation work on the
+selected issue, the tick counts prior comments beginning with that marker —
+never the implement phase's own PR-number comment, a review phase
+`${LABEL_PREFIX}-BOUNCE:` comment, or a human comment. Two or more prior
+markers means this attempt would be the third: the tick relabels straight to
+`${LABEL_PREFIX}:blocked` with an unmarked terminal comment and ends
+`LOOP_STATUS: BLOCKED`, without touching source, branching, or attempting the
+work at all.
+
+The two markers stay distinct (`-BOUNCE:` vs. `-STUCK:`) rather than sharing
+one prefix because they count different things — round-trips between the two
+phases vs. repeated blocked attempts within one phase — and conflating them
+would let one phase's history under- or over-count the other's.
