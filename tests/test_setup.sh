@@ -452,7 +452,6 @@ IMPLEMENT_AGENT="claude"
 REVIEW_AGENT="codex"
 IMPLEMENT_MODEL=""
 REVIEW_MODEL=""
-VERIFY_CMDS="run-the-verify-suite"
 # SENTINEL-FROM-EXAMPLE
 EOF
   printf '%s' "$setup"
@@ -486,11 +485,6 @@ tc_wizard_fresh_install_from_example_stops_before_mutation() {
   [ "$rc" -ne 0 ] || wc_fail "a fresh non-interactive install must stop at validation"
   assert_file_exists "$cfg"
   assert_contains "$(cat "$cfg")" 'REPO_URL=""' "created config blanks REPO_URL"
-  # VERIFY_CMDS is blanked alongside identity: the example ships the target repo's
-  # Python toolchain, which must never leak into another repo's install. Blank
-  # is the working default — each tick's agent discovers the repo's own
-  # verification via the engine's rendered discovery instructions.
-  assert_contains "$(cat "$cfg")" 'VERIFY_CMDS=""' "created config blanks the example's verify command"
   assert_contains "$out" "REPO_URL is empty" "stops at REPO_URL validation"
   assert_not_contains "$(wc_journal)" "gh issue list" "no queue query before validation"
   assert_not_contains "$(wc_journal)" "sbx create" "no sandbox before validation"
@@ -514,9 +508,8 @@ tc_wizard_creates_config_before_clock() {
 }
 
 # A blank REQUIRED value (not just REPO_URL) stops the wizard before any mutation.
-# (VERIFY_CMDS is deliberately NOT such a value: verification is not a setup
-# concern — blank means ticks render discovery instructions into the prompt,
-# covered by the invocation tests.)
+# (Verification deliberately has no such key — no config knob at all: the prompts
+# instruct discovery from the target repo, covered by the invocation tests.)
 tc_wizard_blank_required_value_stops_before_mutation() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
@@ -558,20 +551,6 @@ tc_doctor_flags_blank_required_config_value() {
   set -e
   [ "$rc" -ne 0 ] || wc_fail "doctor must fail on a blank required config value"
   assert_contains "$out" "LABEL_PREFIX" "names the blank value"
-}
-
-# An unset verify command is NOT a doctor failure — it is the default: ticks
-# render discovery instructions and the agent finds the repo's own verification.
-# Doctor only notes which mode the install is in.
-tc_doctor_notes_unset_verify_cmds_without_failing() {
-  setup="$(seed_doctor_state)"
-  wc_set_config VERIFY_CMDS ""
-  set +e
-  out="$(WC_ASSUME_YES=1 bash "$setup" doctor 2>&1)"
-  rc=$?
-  set -e
-  assert_eq "$rc" "0" "an unset verify command must not fail doctor"
-  assert_contains "$out" "verify command not set" "doctor notes discovery mode"
 }
 
 # --- slug collision guard: wizard refuses a colliding base clone (issue #11) --

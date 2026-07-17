@@ -74,8 +74,10 @@ trips, so whoever reads the bounce sees the tradeoff, not a bare rejection.
 
 **If the change is adequate** (sound as it stands, whether or not you refined it):
 
-1. If you made refinements, run the project's verification before pushing:
-   `${VERIFY_CMDS}`
+1. If you made refinements, run this repository's own verification before
+   pushing. Discover it from the repo itself — read AGENTS.md, CLAUDE.md,
+   CONTRIBUTING, README, or the build manifest (package scripts, Makefile
+   targets, and the like) for the documented test/typecheck/build commands.
    A green run exits zero with no failing tests. If a refinement breaks
    the suite and you cannot restore green, revert your edits entirely rather
    than pushing a red branch.

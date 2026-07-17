@@ -62,7 +62,7 @@ wc_load_config
 # else — including literal shell examples like `--body "$BODY"` in prompt prose —
 # survives untouched. Single-quoted on purpose (envsubst, not the shell, reads it).
 # shellcheck disable=SC2016
-WC_RENDER_WHITELIST='${REPO_SLUG} ${LABEL_PREFIX} ${BRANCH_PREFIX} ${REPO_URL} ${VERIFY_CMDS}'
+WC_RENDER_WHITELIST='${REPO_SLUG} ${LABEL_PREFIX} ${BRANCH_PREFIX} ${REPO_URL}'
 
 # Locks older than this many minutes are treated as crash debris and cleared.
 STALE_LOCK_MINUTES=180
@@ -75,16 +75,11 @@ if [ "$WC_CONFIG_OK" -eq 1 ]; then
   LABEL_PREFIX="$label_prefix"
   BRANCH_PREFIX="$branch_prefix"
   REPO_URL="$repo_url"
-  # Blank VERIFY_CMDS is the DEFAULT, not a degraded state: verification is the
-  # agent's job, not config's. Render discovery instructions so each tick's
-  # agent finds and runs the target repo's own documented verification — the
-  # payload stays language-agnostic with nothing configured, and setup never
-  # touches the subject. A non-empty value is a purely optional operator
-  # override, rendered verbatim. The prose deliberately contains no whitelist
-  # variable NAME, so a rendered prompt still proves full substitution (no
-  # ${...} leftovers and no leaked names).
-  VERIFY_CMDS="${VERIFY_CMDS:-discover how this repository verifies itself (read AGENTS.md, CLAUDE.md, CONTRIBUTING, README, or its build manifest for the documented test/typecheck/build commands) and run that}"
-  export REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL VERIFY_CMDS
+  # Verification is deliberately NOT here: it has no config knob at all. The
+  # prompts instruct the agent to discover the target repo's own documented
+  # verification fresh each tick (AGENTS.md/CONTRIBUTING/manifests in that
+  # tick's clone), so nothing snapshotted at install time can ever go stale.
+  export REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL
 fi
 
 # --- helpers -----------------------------------------------------------------

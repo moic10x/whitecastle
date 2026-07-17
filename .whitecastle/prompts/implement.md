@@ -77,8 +77,11 @@ and never open a PR you are not confident in.
 2. **Implement.** Make the smallest change that fully satisfies the issue. Add
    or update tests for the behavior you change. Leave no commented-out code and
    no TODO markers in what you commit.
-3. **Verify.** Before committing, run the project's verification exactly:
-   `${VERIFY_CMDS}`
+3. **Verify.** Before committing, run this repository's own verification.
+   Discover it from the repo itself — read AGENTS.md, CLAUDE.md, CONTRIBUTING,
+   README, or the build manifest (package scripts, Makefile targets, and the
+   like) for the documented test/typecheck/build commands — and run what the
+   repo's current state documents, never a remembered or guessed command.
    A green run exits zero with no failing tests. If the suite is not
    green and you cannot restore it, do not open a PR — hand the issue off exactly
    as above (relabel `${LABEL_PREFIX}:implement` → `${LABEL_PREFIX}:blocked` and

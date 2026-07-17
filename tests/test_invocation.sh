@@ -43,22 +43,24 @@ tc_render_substitutes_whitelisted_vars() {
   j="$(wc_journal)"
   assert_contains "$j" "AFK:implement" "\${LABEL_PREFIX} expanded"
   assert_contains "$j" "afk/" "\${BRANCH_PREFIX} expanded"
-  assert_contains "$j" "run-the-verify-suite" "\${VERIFY_CMDS} expanded"
   assert_contains "$j" "testrepo" "\${REPO_SLUG} expanded"
 }
 
-# A blank VERIFY_CMDS never renders an empty verify step: the engine substitutes
-# discovery instructions (find and run the repo's own documented verification),
-# so an unpinned install stays language-agnostic instead of dispatching a prompt
-# with a blank command. The prose carries no whitelist var NAME, keeping the
-# render-completeness invariant intact.
-tc_render_blank_verify_cmds_falls_back_to_discovery_instructions() {
-  prime_dispatch implement "LOOP_STATUS: DONE"
-  wc_set_config VERIFY_CMDS ""
+# Verification has no config knob at all: the prompts themselves instruct the
+# agent to discover the target repo's own documented verification fresh each
+# tick, so nothing snapshotted at install time (a command, a baseline) can go
+# stale as the repo evolves. Both rendered prompts must carry the discovery
+# instruction, and no VERIFY_* vocabulary may survive anywhere in them.
+tc_render_prompts_instruct_verification_discovery() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  printf 'LOOP_STATUS: DONE' | wc_stub_stdout sbx
   run_loop implement >/dev/null 2>&1
+  run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
-  assert_not_contains "$j" "VERIFY_CMDS" "no whitelist var name leaks through the fallback"
-  assert_contains "$j" "manifest" "discovery fallback rendered in place of the blank command"
+  assert_not_contains "$j" "VERIFY" "no verify config vocabulary in any rendered prompt"
+  assert_contains "$j" "manifest" "prompts instruct discovery from the repo's own docs/manifests"
 }
 
 # Literal $VAR shell examples in prompt prose survive untouched (not in whitelist).
@@ -86,7 +88,7 @@ tc_render_leaves_no_declared_var_unexpanded() {
   run_loop implement >/dev/null 2>&1
   run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
-  for v in REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL VERIFY_CMDS; do
+  for v in REPO_SLUG LABEL_PREFIX BRANCH_PREFIX REPO_URL; do
     assert_not_contains "$j" "$v" "declared var $v must be fully substituted in both prompts"
   done
 }

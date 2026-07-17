@@ -37,7 +37,7 @@ stateDiagram-v2
 ```
 
 The implement phase picks one labeled issue, works it on an `afk/<n>-slug`
-branch, runs your verify commands, and opens a PR. The review phase reviews
+branch, runs the repo's own documented verification, and opens a PR. The review phase reviews
 one labeled PR against `.whitecastle/CODING_STANDARDS.md`, then pushes small
 fixes itself, clears the PR for your merge, or bounces the issue back with a
 comment explaining what must change.
@@ -133,7 +133,13 @@ tick (or `UNKNOWN`), so cost and prompt bloat stay visible.
 | `BRANCH_PREFIX` | Branch brand — drives `afk/<n>-slug` branches |
 | `IMPLEMENT_AGENT` / `REVIEW_AGENT` | Which agent CLI each phase runs: `claude` or `codex` |
 | `IMPLEMENT_MODEL` / `REVIEW_MODEL` | Optional per-phase model pins (empty = agent default) |
-| `VERIFY_CMDS` | Optional override. Blank (the default): each tick's agent discovers and runs the target repo's own documented verification — the payload never hardcodes a toolchain and setup never asks |
+
+There is deliberately no verification knob: each tick's agent discovers and
+runs the target repo's own documented verification (AGENTS.md, CONTRIBUTING,
+build manifests) fresh in that tick's clone — the payload never hardcodes a
+toolchain, setup never asks, and nothing snapshotted at install time can go
+stale as the repo grows tests. To steer what the loop runs, document the
+commands in the target repo itself.
 
 ## Repo map
 

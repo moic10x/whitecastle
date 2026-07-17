@@ -30,12 +30,8 @@ REVIEW_AGENT="codex"
 IMPLEMENT_MODEL=""
 REVIEW_MODEL=""
 
-# OPTIONAL override for the verification the prompts tell the agent to run
-# (implement: before committing; review: before pushing refinements).
-# Verification is not a setup concern: the wizard blanks this when creating a
-# fresh config, and blank is the correct default — the engine renders discovery
-# instructions instead, so each tick's agent finds and runs the target repo's
-# own documented verification (AGENTS.md, CLAUDE.md, CONTRIBUTING, README, or
-# its build manifest). Set it only to force an exact command; it is substituted
-# into the prompts verbatim at render time.
-VERIFY_CMDS="python -m compileall -q src plugins tests && python -m pytest -q"
+# There is deliberately NO verification knob. Each tick's agent discovers the
+# target repo's own documented verification (AGENTS.md, CLAUDE.md, CONTRIBUTING,
+# README, or its build manifest) fresh in that tick's clone, so nothing
+# snapshotted at install time can go stale as the repo evolves. To steer what
+# the loop runs, document the commands in the target repo itself.

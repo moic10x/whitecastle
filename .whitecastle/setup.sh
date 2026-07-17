@@ -11,7 +11,7 @@
 #      front, having changed nothing.
 #   2. Config: if `.whitecastle/config` is missing it is created from
 #      config.example, then the required values (repo URL, label/branch prefixes,
-#      per-phase agents, verify commands) are collected and validated.
+#      per-phase agents) are collected and validated.
 #      Any required value left blank stops the wizard before any state is built,
 #      and the config exists before the clock (whose WC_CONFIG points at it) is
 #      installed.
@@ -242,10 +242,9 @@ check_prereqs() {
 # doctor_config (doctor) so the list never drifts between them.
 # (REPO_SLUG is intentionally not required: wc_load_config defaults it to the repo
 # basename derived from REPO_URL, so a blank slug still yields a per-repo namespace.
-# VERIFY_CMDS is intentionally not required either — verification is not a setup
-# concern at all: left blank, the engine renders discovery instructions into the
-# prompts and each tick's agent finds the target repo's own documented
-# verification itself. Setting it is a purely optional override.)
+# Verification has no key here at all — it is not a setup concern: the prompts
+# instruct each tick's agent to discover the target repo's own documented
+# verification fresh, so nothing set at install time can go stale.)
 WC_REQUIRED_KEYS="REPO_URL LABEL_PREFIX BRANCH_PREFIX IMPLEMENT_AGENT REVIEW_AGENT"
 
 # Echo the required keys whose value is empty/unset — each name preceded by a
@@ -286,7 +285,6 @@ IMPLEMENT_AGENT="$IMPLEMENT_AGENT"
 REVIEW_AGENT="$REVIEW_AGENT"
 IMPLEMENT_MODEL="$IMPLEMENT_MODEL"
 REVIEW_MODEL="$REVIEW_MODEL"
-VERIFY_CMDS="$VERIFY_CMDS"
 EOF
 }
 
@@ -305,10 +303,6 @@ collect_config() {
   BRANCH_PREFIX="$(ask "    branch prefix" "${BRANCH_PREFIX:-}")"
   IMPLEMENT_AGENT="$(ask "    implement agent (claude|codex)" "${IMPLEMENT_AGENT:-}")"
   REVIEW_AGENT="$(ask "    review agent (claude|codex)" "${REVIEW_AGENT:-}")"
-  # VERIFY_CMDS is deliberately not asked: verification is not an onboarding
-  # concern (ticks discover the repo's own verification). The optional override
-  # passes through write_config untouched.
-  VERIFY_CMDS="${VERIFY_CMDS:-}"
   IMPLEMENT_MODEL="${IMPLEMENT_MODEL:-}"
   REVIEW_MODEL="${REVIEW_MODEL:-}"
   write_config
@@ -328,15 +322,12 @@ ensure_config() {
     # config.example ships the target repo's real identity values. Blank REPO_URL and
     # REPO_SLUG in the created copy so a non-interactive fresh install (no tty,
     # collect_config a no-op) stops at validation instead of silently running
-    # against the wrong repo. VERIFY_CMDS is blanked too — it is just as
-    # repo-specific as the URL (the target repo's is a Python toolchain), and blank
-    # is the correct default: each tick's agent discovers the target repo's own
-    # documented verification (the engine renders discovery instructions into
-    # the prompt). The remaining defaults (prefixes, agents) are copied through
-    # as a useful starting point.
-    sed -E 's/^REPO_URL=.*/REPO_URL=""/; s/^REPO_SLUG=.*/REPO_SLUG=""/; s/^VERIFY_CMDS=.*/VERIFY_CMDS=""/' \
+    # against the wrong repo; the other defaults (prefixes, agents) are copied
+    # through as a useful starting point. (Verification needs no blanking: it
+    # has no config knob — agents discover it from the target repo each tick.)
+    sed -E 's/^REPO_URL=.*/REPO_URL=""/; s/^REPO_SLUG=.*/REPO_SLUG=""/' \
       "$example_path" >"$WC_CONFIG"
-    say "  created $WC_CONFIG from config.example (identity blanked — set REPO_URL and REPO_SLUG; verification is discovered by the agents at tick time)"
+    say "  created $WC_CONFIG from config.example (identity blanked — set REPO_URL and REPO_SLUG)"
   else
     say "  using existing config: $WC_CONFIG"
   fi
@@ -638,14 +629,6 @@ doctor_config() {
     problems=$((problems + 1))
   else
     say "  ok   required config values set"
-  fi
-  # Informational, never a failure: verification is not a setup concern. Blank
-  # means each tick's agent discovers the repo's own verification (the default);
-  # a set value is an operator override rendered into the prompts verbatim.
-  if [ -n "${VERIFY_CMDS:-}" ]; then
-    say "  ok   verify command override set: $VERIFY_CMDS"
-  else
-    say "  note verify command not set — ticks tell the agent to discover the repo's own verification (set VERIFY_CMDS in the config only to override)"
   fi
 }
 
