@@ -6,8 +6,9 @@ disable-model-invocation: true
 
 # QA White Castle on pong-game
 
-Exercise White Castle end-to-end against `~/Desktop/pong-game`
-(github.com/moic10x/pong-game), a throwaway target repo that exists purely for
+Exercise White Castle end-to-end against the sibling checkout `../pong-game`
+(github.com/moic10x/pong-game; paths here are relative to the whitecastle repo
+root), a throwaway target repo that exists purely for
 this QA. You have free rein there: merge, relabel, force-push, delete branches,
 rewrite history — whatever the test demands. The whitecastle repo is
 evidence-only during a run: every defect becomes a GitHub issue with a triage
@@ -19,14 +20,14 @@ issues and the report.
 
 ## Steps
 
-1. **Recall prior coverage.** Read the `pong-game-qa-run*` memory files for
+1. **Recall prior coverage.** Read only the most recent `pong-game-qa-run*` memory files for
    what past runs proved, which findings are still open, and the machine's
    recorded end state (clock, sandboxes, stale branches). Done when you can
    name the paths this run re-verifies (regressions) and the paths it covers
    for the first time.
 
 2. **Sync the payload.** Replace the installation
-   (`~/Desktop/pong-game/.whitecastle/`) with the payload at whitecastle main
+   (`../pong-game/.whitecastle/`) with the payload at whitecastle main
    HEAD, preserving pong-game's own config. Done when the installed files
    match the payload byte-for-byte and the report records the payload commit.
 
@@ -40,8 +41,7 @@ issues and the report.
    Actions workflow must run on every PR — create or repair it as needed.
    Done when a fresh push shows a completed check run.
 
-5. **Run the loop.** Drive interactive surfaces (the setup wizard) with the
-   pty-driver skill (`.agents/skills/pty-driver/SKILL.md`); fire triggers via
+5. **Run the loop.** Drive interactive surfaces (the setup wizard) with /pty-driver; fire triggers via
    the clock or `loop.sh`; use the Monitor tool to wait out scheduled
    behavior. Read every tick log down to its LOOP_STATUS line — a tick you
    didn't read is a tick that didn't happen. Done when every seeded issue has

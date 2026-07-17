@@ -1,7 +1,6 @@
 ---
 name: pty-driver
 description: Drive an interactive CLI through a real PTY (tmux) — read the screen, answer prompts, press keys — as a human operator would. Use when a command prompts for input or gates on a TTY (the setup wizard's is_interactive), or when a login/device-code step must be handed to the operator.
-disable-model-invocation: true
 ---
 
 # PTY driver
