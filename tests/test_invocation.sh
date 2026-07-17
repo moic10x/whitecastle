@@ -46,21 +46,25 @@ tc_render_substitutes_whitelisted_vars() {
   assert_contains "$j" "testrepo" "\${REPO_SLUG} expanded"
 }
 
-# Verification has no config knob at all: the prompts themselves instruct the
-# agent to discover the target repo's own documented verification fresh each
-# tick, so nothing snapshotted at install time (a command, a baseline) can go
-# stale as the repo evolves. Both rendered prompts must carry the discovery
-# instruction, and no VERIFY_* vocabulary may survive anywhere in them.
+# Verification has no config knob at all: the implement prompt instructs the
+# agent to discover and run the target repo's own documented verification fresh
+# each tick (best-effort — GitHub CI on the PR is the authority), and the review
+# prompt gates on the PR's CI checks instead of running anything locally. The
+# implement journal is snapshotted before the review tick runs so each prompt's
+# half of that contract is asserted against the phase that owns it, and no
+# VERIFY_* vocabulary may survive anywhere in either rendered prompt.
 tc_render_prompts_instruct_verification_discovery() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
   printf '1\n' | wc_stub_stdout gh
   printf 'LOOP_STATUS: DONE' | wc_stub_stdout sbx
   run_loop implement >/dev/null 2>&1
+  j_implement="$(wc_journal)"
   run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
   assert_not_contains "$j" "VERIFY" "no verify config vocabulary in any rendered prompt"
-  assert_contains "$j" "manifest" "prompts instruct discovery from the repo's own docs/manifests"
+  assert_contains "$j_implement" "manifest" "implement prompt instructs discovery from the repo's own docs/manifests"
+  assert_contains "$j" "pr checks" "review prompt gates on the PR's CI checks"
 }
 
 # Literal $VAR shell examples in prompt prose survive untouched (not in whitelist).
