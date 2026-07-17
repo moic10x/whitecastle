@@ -39,9 +39,16 @@ issue the PR closes.
 
 ## CI gate — the PR's checks are the verdict
 
-Before reviewing a line of code, read the PR's check results: `gh pr checks <pr>`.
-GitHub CI is White Castle's authoritative verification; the code review runs on
-top of a passing (or absent) verdict, never in place of it.
+Before reviewing a line of code, read the PR's check results. The repo's merge
+gate is the authority: run `gh pr checks <pr> --required` first. If it lists
+required checks, gate on those alone — checks the repo does not require to
+merge (advisory bots, optional linters) must never bounce a PR or stand in for
+a green verdict. Only when the repo defines no required checks (`--required`
+reports none or errors saying so) fall back to the full list from
+`gh pr checks <pr>`, and gate on every check there. GitHub CI is White Castle's
+authoritative verification; the code review runs on top of a passing (or
+absent) verdict, never in place of it. The branches below read "checks" as
+whichever gating set applied.
 
 - **Checks FAILING:** do not code-review — bounce the PR back to implement. Use
   the exact bounce mechanics from *If the change is inadequate* below: count the
@@ -63,10 +70,10 @@ top of a passing (or absent) verdict, never in place of it.
   `gh pr view <pr> --json commits` and take the last commit's timestamp — then
   relabel `${LABEL_PREFIX}:review` → `${LABEL_PREFIX}:blocked` with a comment
   saying why, and end with `LOOP_STATUS: BLOCKED — CI stuck on PR #<pr>`.
-- **No checks configured on the PR at all** (the target repo has no CI): there is
-  no test signal to gate on. Proceed with the code review alone — the setup
-  wizard warns about a missing CI at install time; it is not this tick's job to
-  block on it.
+- **No checks on the PR at all** (the target repo has no CI, required or
+  otherwise): there is no test signal to gate on. Proceed with the code review
+  alone — the setup wizard warns about a missing CI at install time; it is not
+  this tick's job to block on it.
 - **Checks GREEN:** proceed with the code review as described below.
 
 ## Verification evidence — checked before reading the diff
