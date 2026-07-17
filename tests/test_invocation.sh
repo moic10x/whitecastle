@@ -125,6 +125,52 @@ tc_render_review_requires_flagging_conflict_in_bounce() {
     "bounce-back comment must flag the issue-vs-checklist conflict for the human"
 }
 
+# Regression (issue #37): reward hacking (weakened assertions, skipped/deleted
+# tests, hardcoded expected values, edited verify config) is measured at ~15% of
+# agent failures, but the review prompt only ever checked correctness in
+# general -- it never examined the test diff specifically. The rendered review
+# prompt must now carry a dedicated step that diffs test files in isolation,
+# before the adequacy decision, rather than folding tests into the general
+# correctness check.
+tc_render_review_test_tamper_step_diffs_tests_in_isolation() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "Check for test tampering" \
+    "review prompt has a dedicated test-tamper step" &&
+  assert_contains "$j" "diff the test files in isolation" \
+    "test-tamper step diffs test files in isolation from the rest of the change" &&
+  assert_contains "$j" "before you decide the outcome" \
+    "test-tamper step runs before the adequacy decision"
+}
+
+# The step must name every tamper class from the issue so the agent recognizes
+# each pattern rather than relying on vague "check the tests" prose.
+tc_render_review_test_tamper_enumerates_classes() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "Deleted tests" "tamper classes name deleted tests" &&
+  assert_contains "$j" "New skips" "tamper classes name newly skipped tests" &&
+  assert_contains "$j" "Loosened assertions" "tamper classes name loosened assertions" &&
+  assert_contains "$j" "Hardcoded expected values" "tamper classes name hardcoded expected values" &&
+  assert_contains "$j" "Verification-config edits" "tamper classes name verification-config edits"
+}
+
+# An unjustified instance of any tamper class must be an automatic bounce-back
+# that names the tamper -- not a judgment call folded silently into the general
+# adequacy decision -- and the outcome section must route it through the same
+# bounce-back mechanism as any other inadequate change.
+tc_render_review_test_tamper_is_automatic_bounce_naming_it() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "is an automatic bounce-back naming the tamper" \
+    "an unjustified tamper instance is an automatic bounce-back that names the tamper" &&
+  assert_contains "$j" "tampers with tests per step 6 above" \
+    "the outcome section routes test tampering through the bounce-back path"
+}
+
 # Regression (issue #20): the implement prompt's BLOCKED path, once it has selected
 # an issue, must hand that issue off to a human by relabeling it to
 # `${LABEL_PREFIX}:blocked` — mirroring the review phase's two-strike terminal
@@ -193,6 +239,421 @@ tc_render_implement_rework_adopts_existing_pr_branch() {
   # shellcheck disable=SC2016  # backtick is literal rendered-prompt text, not command substitution
   assert_contains "$j" 'not run `gh pr create`' \
     "implement prompt skips gh pr create when an existing PR was adopted"
+}
+
+# Regression/feature (issue #40): "no label + open PR = awaiting human merge"
+# was invisible in the PR list — a just-opened PR and a review-cleared PR look
+# identical where the operator actually looks. The implement phase must open
+# every PR as a draft: the rendered implement prompt's `gh pr create` example
+# must carry `--draft`.
+tc_render_implement_opens_pr_as_draft() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "gh pr create --draft" \
+    "implement prompt opens PRs as drafts"
+}
+
+# The review phase must mark the PR ready for review in the same step that
+# removes the review label on the adequate (clear) path — the draft-to-ready
+# flip is the operator-visible signal that review cleared it.
+tc_render_review_marks_pr_ready_on_clear() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "gh pr ready <pr>" \
+    "review prompt marks the PR ready in the same step as clearing the review label"
+}
+
+# On the bounce path (both the ordinary bounce-back and the terminal two-strike
+# hand-off), the PR must stay a draft — the rendered review prompt must tell the
+# agent never to run `gh pr ready` there.
+tc_render_review_leaves_pr_draft_on_bounce() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  # shellcheck disable=SC2016  # backtick is literal rendered-prompt text, not command substitution
+  assert_contains "$j" 'Never run `gh pr ready` on this path' \
+    "review prompt leaves the PR a draft on the bounce path"
+}
+
+# Regression (issue #36): "demand evidence, not assertions" -- verifier theater
+# (approving on the agent's own claim of a green run, with no output to check)
+# is a catalogued failure mode. The implement prompt must require the PR body
+# to carry a verification-evidence section with the exact verify commands run
+# and the tail of their actual (green) output, so the review phase and the
+# eventual human merger have something real to check instead of a claim.
+tc_render_implement_requires_verification_evidence_in_pr_body() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "## Verification evidence" \
+    "implement prompt names the required PR-body evidence section"
+  assert_contains "$j" "tail of that run" \
+    "implement prompt requires the tail of the verify run's actual output"
+  assert_contains "$j" "not evidence" \
+    "implement prompt states a bare pass claim is not evidence"
+}
+
+# Regression (issue #36, code review): the evidence requirement above was found
+# nested only under the fresh-PR / `gh pr create` branch -- the adopted-existing-
+# PR path (step 1 found a bounced-back issue's still-open PR) never required
+# updating its body's evidence section, so a rework tick could leave a stale or
+# absent `## Verification evidence` section on an adopted PR even though it just
+# ran a fresh verify. The rendered implement prompt's adopted-PR instructions
+# must themselves require refreshing that section with the current tick's run,
+# via `gh pr edit`, not just the fresh-PR path.
+tc_render_implement_adopted_pr_also_refreshes_verification_evidence() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  # Slice out just the adopted-PR bullet (between its own heading text and the
+  # next "Otherwise" bullet) so these assertions can't pass merely because the
+  # fresh-PR path (checked above) mentions evidence somewhere else in the prompt.
+  adopted="${j#*"If step 1 adopted an existing open PR"}"
+  adopted="${adopted%%"Otherwise"*}"
+  assert_contains "$adopted" "gh pr edit" \
+    "adopted-PR path updates the PR body via gh pr edit"
+  assert_contains "$adopted" "## Verification evidence" \
+    "adopted-PR path names the verification-evidence section it must refresh"
+  # The journaled argv is %q-quoted (see tests/stubs/_stub_lib.sh), so a literal
+  # apostrophe in the rendered prompt survives as a backslash-escaped \' pair.
+  assert_contains "$adopted" "this tick\\'s commands and output" \
+    "adopted-PR path refreshes evidence with the current tick's fresh run, not a stale one"
+}
+
+# Regression (issue #36): the review prompt must check the PR body's
+# verification-evidence section BEFORE any other review step, and an issue
+# there (missing, incomplete, or non-green) must disqualify the PR without the
+# reviewer doing any further review work.
+tc_render_review_checks_evidence_before_other_steps() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "checked first, before any other review step" \
+    "review prompt checks verification evidence before all other review steps"
+  assert_contains "$j" "do not review the diff at all" \
+    "review prompt skips the rest of the review when evidence fails"
+  assert_contains "$j" "Only once the evidence section passes this check" \
+    "review process proper only starts after evidence passes"
+}
+
+# Regression (issue #36): the green criterion must be phrased against the
+# configured verification (\${VERIFY_CMDS} and exit-code green) rather than
+# hardcoding any one success shape -- so the same prompt text composes with
+# whatever verification a target repo configures.
+tc_render_review_evidence_check_composes_with_verify_modes() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  # Anchor to the evidence-check section itself (the text between its own
+  # heading and the next one) rather than the whole journal: the pre-existing
+  # "Decide the outcome" section also names \${VERIFY_CMDS}, so asserting
+  # against the whole journal would pass even if the evidence check itself
+  # never referenced it.
+  evidence="${j#*"## Verification evidence — checked first"}"
+  evidence="${evidence%%"## Review process"*}"
+  assert_contains "$evidence" "run-the-verify-suite" "\${VERIFY_CMDS} referenced in the evidence check"
+  assert_contains "$evidence" "whatever form the configured verification" \
+    "evidence check is phrased generically, not assuming the baseline is always a literal substring"
+}
+
+# Regression (issue #35): #28 taught the tick to adopt an existing PR's branch,
+# but never told it WHAT to fix once there — a bounced-back issue's PR needs
+# the newest `${LABEL_PREFIX}-BOUNCE:` comment addressed, not a guess at what
+# the reviewer wanted. Without this, a resumed tick could push an unrelated
+# change to the adopted branch and relabel to review, wasting the resume. The
+# rendered implement prompt must instruct the agent to fetch and act on the
+# latest bounce-back comment before pushing to the adopted branch.
+tc_render_implement_resume_addresses_latest_bounce_comment() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" 'startswith("AFK-BOUNCE:")' \
+    "implement prompt filters issue comments for the bounce-back marker when resuming" &&
+  assert_contains "$j" '| last.body' \
+    "implement prompt takes the NEWEST bounce-back comment, not just any marked one" &&
+  assert_contains "$j" "Treat that comment as the task for this tick" \
+    "implement prompt directs the agent to address the bounce-back comment's content"
+}
+
+# The bounce-back lookup must derive from the configured label prefix, exactly
+# like the review phase's own marker (tc_render_bounce_marker_tracks_custom_prefix)
+# — proof this is not a hardcoded "AFK-BOUNCE:" string.
+tc_render_implement_resume_bounce_lookup_tracks_custom_prefix() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config LABEL_PREFIX "ZZ"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" 'startswith("ZZ-BOUNCE:")' \
+    "bounce-back lookup tracks custom \${LABEL_PREFIX}" &&
+  assert_not_contains "$j" 'startswith("AFK-BOUNCE:")' \
+    "default bounce marker string gone when prefix overridden"
+}
+
+# ============================================================================
+# Inline PR review comments as an advisory layer (issue #43)
+# ============================================================================
+
+# Regression (issue #43): every bounce-back before this fix landed only as
+# prose on the issue -- the diff lines it critiqued were never anchored
+# anywhere a human or a resuming tick could jump straight to. The rendered
+# review prompt must now direct a bounce-back to ALSO post a line-anchored PR
+# review (path + line comments) via the GitHub API, on top of the marked issue
+# comment. The pre-fix prompt never mentions posting a PR review at all.
+tc_render_review_bounce_posts_inline_review() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "post a PR review with line-anchored comments" \
+    "review prompt directs bounce-backs to post a line-anchored PR review" &&
+  assert_contains "$j" "pulls/<pr>/reviews" \
+    "review prompt names the GitHub PR-reviews API endpoint"
+}
+
+# Regression (code review finding on #43): `gh api` appends `-f` fields to the
+# URL query string rather than merging them into the body whenever `--input`
+# supplies the body, and GitHub's create-review endpoint reads `event` from
+# the body. A `-f event=COMMENT` alongside `--input -` would silently leave
+# the review PENDING (unsubmitted, invisible to everyone but the poster). The
+# fix puts `"event": "COMMENT"` inside the JSON body itself and never pairs a
+# `-f event=` flag with `--input` on the same command.
+tc_render_review_bounce_review_submits_event_in_body() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" '"event": "COMMENT", "body": "<summary>", "comments"' \
+    "bounce-back inline review puts event inside the --input JSON body" &&
+  assert_not_contains "$j" "-f event=COMMENT --input" \
+    "bounce-back inline review never pairs -f event=COMMENT with --input" &&
+  assert_not_contains "$j" "--input - -f event=" \
+    "bounce-back inline review never pairs --input with a trailing -f event="
+}
+
+# The inline review must never be allowed to become a second source of truth
+# for the two-strike count -- only the marked issue comment is ever counted
+# (ADR-0001's state machine). The pre-fix prompt has no such disclaimer because
+# it has no inline review to disclaim.
+tc_render_review_marks_issue_comment_as_sole_record() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "is the ONLY counted bounce-back record" \
+    "review prompt states the marked issue comment is the sole counted record" &&
+  assert_contains "$j" "Inline comments are never counted toward the two-strike limit" \
+    "review prompt states inline comments are never a second source of truth"
+}
+
+# A failed inline post (bad path/line pairing, API error, etc.) must degrade
+# gracefully to today's issue-comment-only behavior -- it must NEVER be a
+# reason to end BLOCKED. Without this rule an inline-post failure could stall
+# an otherwise-successful bounce-back.
+tc_render_review_inline_post_failure_degrades_gracefully() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "degrades gracefully to the existing issue-comment-only" \
+    "review prompt states a failed inline post degrades gracefully" &&
+  assert_contains "$j" "never itself a reason to end BLOCKED" \
+    "review prompt states an inline-post failure never blocks the tick"
+}
+
+# Composes with draft PRs (issue #40): any approving review the review phase
+# posts on an adequate/clean outcome must land BEFORE the PR is marked ready,
+# so a draft PR always carries its review before it leaves draft.
+tc_render_review_approve_precedes_draft_ready() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "post the approving review BEFORE marking it ready" \
+    "review prompt orders any approving review ahead of marking a draft PR ready"
+}
+
+# Regression (code review finding on #43): the adequate-path review is posted
+# under the same gh identity that opened the PR, so an APPROVE-event review
+# gets rejected by GitHub with a 422 ("Can not approve your own pull
+# request"), making the step generally inert. The fix posts a submitted
+# COMMENT-event review instead -- same advisory intent, no self-approval
+# rejection.
+tc_render_review_adequate_path_avoids_self_approval_rejection() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  # shellcheck disable=SC2016  # $SUMMARY is literal rendered-prompt text, not command substitution
+  assert_contains "$j" '{"event": "COMMENT", "body": "$SUMMARY"}' \
+    "adequate-path review submits a COMMENT-event review with a summary body" &&
+  assert_not_contains "$j" "event=APPROVE" \
+    "adequate-path review no longer requests an APPROVE event (self-approval 422)"
+}
+
+# Regression (issue #43): the implement phase's bounce-resume path (#35) reads
+# only the newest bounce-back comment; it must ALSO read the PR's inline
+# review threads for precise file-and-line targets, when the review phase
+# managed to post them. The pre-fix prompt never mentions the PR-comments API
+# at all in the resume path.
+tc_render_implement_resume_reads_inline_review_threads() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "inline review threads on the PR" \
+    "implement prompt's resume path reads the PR's inline review threads" &&
+  assert_contains "$j" "pulls/<pr>/comments" \
+    "implement prompt names the GitHub PR-comments (review threads) API endpoint" &&
+  assert_contains "$j" "alongside that comment" \
+    "implement prompt reads review threads alongside the newest bounce-back comment"
+}
+
+# The fresh-issue path (#28's "Found none" branch) renders unchanged by #35:
+# no bounce-comment lookup and no mention of the resume-only marker string
+# leak into the always-present cut-a-fresh-branch instruction.
+tc_render_implement_fresh_path_unchanged() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "git switch -c afk/<issue-number>-<short-slug> origin/main" \
+    "fresh-issue path still cuts a new branch from origin/main exactly as before" &&
+  assert_contains "$j" "Found none" \
+    "fresh-issue branch still documented under its original Found none heading"
+}
+
+# Regression (issue #39): a bounce-back correction evaporated once its issue
+# closed — nothing durable survived a recurring mistake across issues. The
+# review prompt must direct a pattern-worthy bounce-back (one likely to recur,
+# not a one-off slip) to also propose a one-line "sign" for the target repo's
+# LEARNINGS.md, marked with a SIGN: line in the same bounce-back comment so a
+# later implement tick can find it.
+tc_render_review_bounce_proposes_learnings_sign() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "pattern likely to recur" \
+    "review prompt calls out pattern-worthy bounce-backs specifically" &&
+  assert_contains "$j" "LEARNINGS.md" \
+    "review prompt names the learnings file the sign belongs in" &&
+  assert_contains "$j" "\"SIGN: \$SIGN\"" \
+    "review prompt shows the SIGN: line format to append to the bounce comment" &&
+  assert_contains "$j" "line entirely for one-off mistakes" \
+    "review prompt makes the SIGN: line optional, not mandatory on every bounce"
+}
+
+# The implement prompt's resume path (#35's Found-one branch) must commit a
+# proposed SIGN: line to LEARNINGS.md as part of the fix -- review pushes
+# nothing on a bounce, so the fixing commit is the only write vehicle.
+tc_render_implement_resume_commits_learnings_sign() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "carrying a" \
+    "implement prompt's Implement step checks for a SIGN: line from the resumed bounce comment" &&
+  assert_contains "$j" "write that sign into \`LEARNINGS.md\`" \
+    "implement prompt commits the proposed sign to LEARNINGS.md as part of the fix" &&
+  assert_contains "$j" "the only vehicle that ever writes it" \
+    "implement prompt states the fixing commit is the only write path (review pushes nothing on a bounce)"
+}
+
+# The implement prompt's context-gathering step (issue selection, before any
+# code is written) must read LEARNINGS.md when present -- applying to every
+# issue this tick picks, not only a resumed bounce-back.
+tc_render_implement_reads_learnings_before_coding() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "read \`LEARNINGS.md\` at the repo root if it exists" \
+    "implement prompt reads LEARNINGS.md, when present, before writing code" &&
+  assert_contains "$j" "before writing any code" \
+    "implement prompt places the LEARNINGS.md read before code is written"
+}
+
+# A curation rule must cap the file's growth: past a stated size, the implement
+# tick consolidates existing signs instead of just appending the new one, so a
+# bloated steering file never causes later signs to be dropped/ignored.
+tc_render_implement_learnings_curation_rule_caps_growth() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "20 bullets or more" \
+    "implement prompt states a concrete size threshold for the learnings file" &&
+  assert_contains "$j" "do not just" \
+    "implement prompt says not to merely append past the threshold" &&
+  assert_contains "$j" "consolidate overlapping or" \
+    "implement prompt directs consolidating existing signs, not unbounded appending" &&
+  assert_contains "$j" "causes rule-dropping" \
+    "implement prompt explains why the cap matters (a bloated file causes rule-dropping)"
+}
+
+# ============================================================================
+# Implement-side two-strike stuck marker (issue #34)
+# ============================================================================
+
+# The implement-side two-strike stuck marker renders from the label prefix,
+# mirroring the review phase's bounce marker.
+tc_render_stuck_marker_from_label_prefix() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "AFK-STUCK:" "stuck marker rendered from \${LABEL_PREFIX}"
+  assert_not_contains "$j" "LABEL_PREFIX" "no leftover \${LABEL_PREFIX} in the marker"
+}
+
+# Proof the marker derives from config, not a hardcode: a custom label prefix
+# produces a correspondingly custom stuck marker.
+tc_render_stuck_marker_tracks_custom_prefix() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config LABEL_PREFIX "ZZ"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "ZZ-STUCK:" "marker tracks custom \${LABEL_PREFIX}"
+  assert_not_contains "$j" "AFK-STUCK:" "default marker gone when prefix overridden"
+}
+
+# The implement prompt must give an exact counting command over issue comments
+# (not a vague "count the bounces" instruction), scoped to comments whose body
+# starts with the marker.
+tc_render_stuck_counting_command_is_exact() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "gh issue view <n> --json comments --jq" \
+    "implement prompt gives an exact gh counting command"
+  assert_contains "$j" 'startswith("AFK-STUCK:")' \
+    "counting command filters on the exact rendered marker"
+  assert_contains "$j" "| length" "counting command reduces to a count"
+}
+
+# The counting rule must explicitly exclude the PR-number comment, a
+# review-phase bounce-back comment, and a human comment -- only marked
+# comments may ever be counted, or the tick could over/under-count strikes.
+tc_render_stuck_counting_excludes_other_comment_kinds() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "Count only marked comments" \
+    "implement prompt states the count is restricted to marked comments"
+  assert_contains "$j" "PR-number comment" \
+    "counting rule calls out excluding the implement phase's own PR-number comment"
+  assert_contains "$j" "AFK-BOUNCE:" \
+    "counting rule calls out excluding review-phase bounce-back comments"
+  assert_contains "$j" "human comment" \
+    "counting rule calls out excluding human comments"
+}
+
+# With two or more prior markers, the prompt must direct: relabel to the
+# blocked label, leave an UNMARKED terminal comment, and end BLOCKED --
+# all before any implementation work starts (no reading source, no branching).
+tc_render_stuck_third_strike_blocks_before_any_work() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "Two or more prior markers already" \
+    "prompt names the third-strike condition"
+  assert_contains "$j" "AFK:blocked" \
+    "third strike relabels to the blocked label"
+  assert_contains "$j" "not another blocker, so do *not* prefix it with the marker" \
+    "third-strike hand-off comment is explicitly unmarked"
+  assert_contains "$j" "needs a human after repeated attempts" \
+    "third strike ends LOOP_STATUS: BLOCKED with a repeated-attempts reason"
+  assert_contains "$j" "without reading source, branching, or touching any files" \
+    "third-strike check happens before any implementation work starts"
 }
 
 # A missing template blocks the tick instead of dispatching a blank prompt.
@@ -281,6 +742,97 @@ tc_codex_model_pin_precedes_prompt() {
   assert_journal_contains \
     "--dangerously-bypass-approvals-and-sandbox -m review-pinned" \
     "codex -m sits before the positional prompt"
+}
+
+# ============================================================================
+# Per-phase agent pass-through args (issue #42)
+# ============================================================================
+
+# With both knobs unset (the test config's default), the invocation is
+# argv-identical to today's for both agents/phases: no trailing extra tokens
+# after each agent's own headless flag.
+tc_agent_args_unset_leaves_claude_argv_unchanged() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "sbx exec testrepo-afk-implement claude -p" "claude argv unchanged"
+  assert_not_contains "$j" "--reasoning" "no extra args appended when unset"
+}
+
+tc_agent_args_unset_leaves_codex_argv_unchanged() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "sbx exec testrepo-afk-review codex exec --dangerously-bypass-approvals-and-sandbox" \
+    "codex argv unchanged"
+  assert_not_contains "$j" "--reasoning" "no extra args appended when unset"
+}
+
+# A set IMPLEMENT_AGENT_ARGS word-splits and is appended AFTER the table-built
+# flags (claude: -p <prompt> --dangerously-skip-permissions <extra...>).
+tc_agent_args_set_appends_after_table_flags_claude() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config IMPLEMENT_AGENT_ARGS "--reasoning-effort low --extra-flag"
+  run_loop implement >/dev/null 2>&1
+  assert_journal_contains \
+    "--dangerously-skip-permissions --reasoning-effort low --extra-flag" \
+    "extra args word-split and appended after claude's table-built flags"
+}
+
+# Same for codex, whose table-built flags end with the bypass flag (no model pin
+# set here) followed immediately by the prompt positional — the extra args must
+# land after the whole argv the table built, i.e. after the prompt.
+tc_agent_args_set_appends_after_table_flags_codex() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  wc_set_config REVIEW_AGENT_ARGS "--reasoning-effort low"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "codex exec --dangerously-bypass-approvals-and-sandbox" "codex table-built flags present"
+  # The extra args must be the LAST tokens on the invocation line (after the
+  # %q-quoted prompt token), proving they were appended rather than inserted
+  # mid-argv (which would land them before the prompt, like a model pin).
+  line="$(printf '%s\n' "$j" | grep 'codex exec')"
+  case "$line" in
+    *"--reasoning-effort low") : ;;
+    *) wc_fail "extra args must be the trailing tokens of codex's argv: $line" ;;
+  esac
+}
+
+# The model pin and the args knob compose: the pin's flag renders as today, and
+# the extra args knob's words follow it (claude).
+tc_agent_args_compose_with_model_pin_claude() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config IMPLEMENT_MODEL "opus-pinned"
+  wc_set_config IMPLEMENT_AGENT_ARGS "--reasoning-effort low"
+  run_loop implement >/dev/null 2>&1
+  assert_journal_contains \
+    "--model opus-pinned --reasoning-effort low" \
+    "extra args follow the model pin flag (claude)"
+}
+
+# Same composition for codex: -m precedes the prompt (per the verified CLI
+# shape), and the extra args knob's words follow the whole table-built argv
+# (i.e. after the prompt positional, at the very end).
+tc_agent_args_compose_with_model_pin_codex() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  wc_set_config REVIEW_MODEL "review-pinned"
+  wc_set_config REVIEW_AGENT_ARGS "--reasoning-effort low"
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "--dangerously-bypass-approvals-and-sandbox -m review-pinned" \
+    "codex -m still precedes the prompt with the args knob also set"
+  line="$(printf '%s\n' "$j" | grep 'codex exec')"
+  assert_contains "$line" "--reasoning-effort low" "extra args present on the codex invocation line"
+}
+
+# A flag value containing spaces is unsupported (word-splitting, not a single
+# token) — documented behaviour, not a bug: a two-word value splits into two argv
+# tokens rather than staying quoted as one.
+tc_agent_args_word_splits_on_whitespace() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config IMPLEMENT_AGENT_ARGS "--foo bar"
+  run_loop implement >/dev/null 2>&1
+  assert_journal_contains "--foo bar" "space-separated words both land in the argv"
 }
 
 # An agent the per-agent table does not know ends the tick BLOCKED and dispatches
@@ -501,11 +1053,18 @@ tc_blocked_tick_no_warning_when_relabeled_off() {
 }
 
 # The recheck must never run outside a BLOCKED outcome — no extra gh call and
-# no cost on the common DONE/CLEAN/IDLE paths.
+# no cost on the common DONE/CLEAN/IDLE paths. Checked against the engine's
+# own relabel-check invocation (`--jq '.[].name'`, unique to check_relabel_on_block
+# in loop.sh) rather than the bare substring "gh api": issue #43 taught the
+# rendered prompts themselves to instruct the agent to run `gh api` for the
+# advisory inline-PR-review feature, so a plain "gh api" substring check would
+# now false-positive on prompt prose that was journaled as part of dispatch,
+# not on an actual extra engine-side call.
 tc_non_blocked_tick_never_probes_issue_labels() {
   prime_dispatch implement "LOOP_STATUS: DONE"
   run_loop implement >/dev/null 2>&1
-  assert_not_contains "$(wc_journal)" "gh api" "a non-BLOCKED tick never probes issue labels"
+  assert_not_contains "$(wc_journal)" ".\[\].name" \
+    "a non-BLOCKED tick never probes issue labels"
 }
 
 # The same check applies to the review phase: its own terminal hand-off (after
@@ -517,6 +1076,72 @@ tc_blocked_tick_warns_for_review_phase_too() {
   log="$(cat "$(phase_log review)")"
   assert_contains "$log" "issue #9 still carries AFK:review" &&
   assert_contains "$log" "#27" "keeps the #27 breadcrumb for the review phase too"
+}
+
+# ============================================================================
+# Self-hosting SELF_HOSTED guard (issue #32)
+# ============================================================================
+
+# Default (SELF_HOSTED unset, as in the test config): both rendered prompts
+# carry the current payload-protection guard unchanged, each with its own
+# phase-specific scope clause, and neither carries the self-hosting wording.
+tc_render_guard_default_forbids_payload_edits() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prompt, not command substitution
+  assert_contains "$j" 'Never edit anything under `.whitecastle/`, and never touch files outside the scope of the one issue you pick.' \
+    "implement prompt keeps the default guard, scoped to the issue"
+  # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prompt, not command substitution
+  assert_contains "$j" 'Never edit anything under `.whitecastle/`, and confine every change to the one PR you pick.' \
+    "review prompt keeps the default guard, scoped to the PR"
+  assert_not_contains "$j" "payload is the product itself" \
+    "self-hosting guard text absent when SELF_HOSTED is unset"
+}
+
+# SELF_HOSTED=false is explicitly the default, same as unset.
+tc_render_guard_explicit_false_is_default() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config SELF_HOSTED "false"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prompt, not command substitution
+  assert_contains "$j" 'Never edit anything under `.whitecastle/`, and never touch files outside the scope of the one issue you pick.' \
+    "SELF_HOSTED=false renders the same default guard as unset"
+}
+
+# SELF_HOSTED=true: both rendered prompts put payload edits in scope, still
+# require green verification before commit, and still forbid editing the
+# installed config file — with each phase's own scope clause preserved, each
+# phase's own "in scope for this <noun>" fragment matching its noun (issue vs
+# PR), and the default guard sentence gone.
+tc_render_guard_self_hosted_puts_payload_in_scope() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config SELF_HOSTED "true"
+  run_loop implement >/dev/null 2>&1
+  run_loop review >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" "payload is the product itself" \
+    "self-hosting guard puts payload edits in scope"
+  assert_contains "$j" "keep verification green before you commit" \
+    "self-hosting guard still requires green verification before commit"
+  # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prompt, not command substitution
+  assert_contains "$j" 'installed `.whitecastle/config` file' \
+    "self-hosting guard still forbids editing the installed config"
+  assert_contains "$j" "is still never edited" \
+    "self-hosting guard states the installed config is never edited"
+  assert_contains "$j" "in scope for this issue." \
+    "implement's self-hosted guard says 'issue', not a fixed noun leaked from another phase"
+  assert_contains "$j" "in scope for this PR." \
+    "review's self-hosted guard says 'PR', not implement's 'issue' noun"
+  assert_contains "$j" "never touch files outside the scope of the one issue you pick." \
+    "implement's scope clause survives in self-hosted mode"
+  assert_contains "$j" "confine every change to the one PR you pick." \
+    "review's scope clause survives in self-hosted mode"
+  # shellcheck disable=SC2016  # backticks are literal markdown in the rendered prompt, not command substitution
+  assert_not_contains "$j" 'Never edit anything under `.whitecastle/`, and' \
+    "default guard sentence gone once self-hosted"
 }
 
 wc_run_file

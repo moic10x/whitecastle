@@ -394,6 +394,28 @@ tc_doctor_is_read_only_and_reports_last_status() {
   assert_contains "$out" "LOOP_STATUS: CLEAN" "review status reported"
 }
 
+# Doctor echoes each phase's configured extra agent args (issue #42), read-only
+# info rather than a pass/fail check, so a typo is visible before the next tick.
+tc_doctor_reports_configured_extra_agent_args() {
+  wc_set_config IMPLEMENT_AGENT_ARGS "--reasoning-effort low"
+  wc_set_config REVIEW_AGENT_ARGS "--extra-flag"
+  setup="$(seed_doctor_state)"
+  out="$(WC_ASSUME_YES=1 bash "$setup" doctor 2>&1)"
+  assert_contains "$out" "implement extra agent args: --reasoning-effort low" \
+    "doctor echoes the configured IMPLEMENT_AGENT_ARGS"
+  assert_contains "$out" "review extra agent args: --extra-flag" \
+    "doctor echoes the configured REVIEW_AGENT_ARGS"
+}
+
+# With both knobs left at their default (empty), doctor reports nothing extra —
+# no stray "extra agent args" line for either phase.
+tc_doctor_reports_nothing_when_extra_agent_args_unset() {
+  setup="$(seed_doctor_state)"
+  out="$(WC_ASSUME_YES=1 bash "$setup" doctor 2>&1)"
+  assert_not_contains "$out" "extra agent args" \
+    "no extra-args line reported when both knobs are unset"
+}
+
 tc_doctor_fails_when_sbx_daemon_down() {
   wc_stub_exit sbx 1
   setup="$(seed_doctor_state)"

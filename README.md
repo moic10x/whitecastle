@@ -44,6 +44,13 @@ comment explaining what must change.
 An issue that bounces twice goes to `AFK:blocked` instead of ping-ponging.
 Merging is always yours; the loop never merges.
 
+The implement phase always opens its PR as a **draft** — the loop still owns
+it. The review phase flips it to **ready for review** in the same step that
+clears the review label; a bounce leaves it a draft. So a non-draft loop PR
+in your PR list means review has cleared it for your merge, while a draft PR
+means the loop (or a pending review) still owns it — no need to open each PR
+to tell "just opened" from "cleared" apart.
+
 A phase with an empty queue logs `IDLE` and wakes nothing — no clone, no
 sandbox, no agent, no tokens.
 
@@ -68,6 +75,10 @@ decisions are recorded in [docs/adr/](docs/adr/).
 - `gh`, authenticated on the host for your target repo
 - `git` and `envsubst`
 - The agent CLIs you configure per phase: `claude` and/or `codex`
+- Optional: [`gum`](https://github.com/charmbracelet/gum) on PATH upgrades the
+  wizard's interactive prompts to gum's styled text inputs and pickers. Purely
+  a nicety — the wizard never requires it and falls back silently (to its
+  zero-dependency ANSI styling, or plain text) when it is absent.
 
 ## Quick start
 
@@ -142,6 +153,8 @@ tick (or `UNKNOWN`), so cost and prompt bloat stay visible.
   loop.sh                engine: one trigger → two parallel ticks
   setup.sh               wizard (no args) and doctor (setup.sh doctor)
   lib.sh                 config loading and derivations shared by both
+  style.sh               zero-dependency ANSI styling for the wizard's output
+  gum.sh                 optional gum-enhanced prompts/pickers, layered on style.sh
   config.example         every knob, documented, with working example values
   prompts/               implement.md, review.md — rendered fresh each tick
   CODING_STANDARDS.md    seed standards the review phase enforces

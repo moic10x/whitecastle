@@ -84,7 +84,8 @@ _Avoid_: Slash command, command file
 The label that marks an issue as the loop's work token and names its current state:
 `AFK:implement` (queued for implementation), `AFK:review` (PR open, queued for
 review), `AFK:blocked` (needs a human). No AFK label + open PR = awaiting human
-merge. Labels replace Sandcastle's `RALPH-REVIEW:` marker commits as the loop's
+merge — visible in the PR list too, since the loop opens PRs as drafts and the
+review phase flips a cleared PR to ready in the same step it removes the label. Labels replace Sandcastle's `RALPH-REVIEW:` marker commits as the loop's
 idempotency mechanism.
 _Avoid_: Sandcastle label, marker commit
 

@@ -6,6 +6,9 @@
 # One no-arg invocation dispatches both phases (implement + review) in parallel,
 # each as its own tick with its own lock, log, tick path, and sandbox.
 # Explicit `implement`/`review` arguments drive a single phase by hand.
+# `status` (issue #38) is a third, read-only entry point: a one-screen ops
+# digest (last tick + timestamp, queue depth, blocked issues, 7-day token
+# totals) that takes no lock and touches no clone, sandbox, or agent.
 #
 # Per tick:
 #
@@ -62,7 +65,7 @@ wc_load_config
 # else — including literal shell examples like `--body "$BODY"` in prompt prose —
 # survives untouched. Single-quoted on purpose (envsubst, not the shell, reads it).
 # shellcheck disable=SC2016
-WC_RENDER_WHITELIST='${REPO_SLUG} ${LABEL_PREFIX} ${BRANCH_PREFIX} ${REPO_URL} ${VERIFY_CMDS}'
+WC_RENDER_WHITELIST='${REPO_SLUG} ${LABEL_PREFIX} ${BRANCH_PREFIX} ${REPO_URL} ${VERIFY_CMDS} ${GUARD_TEXT}'
 
 # Locks older than this many minutes are treated as crash debris and cleared.
 STALE_LOCK_MINUTES=180
@@ -113,10 +116,18 @@ log_status() {
 # variables expand; literal `$VAR` prose in the template survives untouched.
 # Prints the rendered prompt on stdout; returns non-zero if the template or
 # envsubst is missing so the caller can BLOCK rather than dispatch a blank prompt.
+#
+# GUARD_TEXT (issue #32) is derived fresh per phase via the shared lib's
+# wc_guard_text, which reads $self_hosted (set by wc_load_config from the
+# SELF_HOSTED config knob): the payload-protection guard by default, or the
+# self-hosting guard when this installation's target repo is White Castle's
+# own source repo.
 render_prompt() {
   phase_tpl="$wc_here/prompts/$1.md"
   [ -f "$phase_tpl" ] || return 1
   command -v envsubst >/dev/null 2>&1 || return 2
+  GUARD_TEXT="$(wc_guard_text "$1")"
+  export GUARD_TEXT
   envsubst "$WC_RENDER_WHITELIST" <"$phase_tpl"
 }
 
@@ -370,6 +381,22 @@ run_phase() {
   fi
   agent_argv=("${WC_AGENT_ARGV[@]}")
 
+  # --- append the phase's optional pass-through extra args (issue #42) -------
+  # IMPLEMENT_AGENT_ARGS / REVIEW_AGENT_ARGS: a non-empty value is extra argv
+  # appended AFTER the table-built flags above (never replacing or reordering
+  # them — wc_agent stays the single owner of the base invocation shape). Config
+  # is plain sourced shell, so the value is one string: it word-splits on
+  # whitespace here (unquoted expansion, deliberately), so flag values containing
+  # spaces are unsupported. Empty/unset appends nothing, keeping today's argv
+  # byte-for-byte identical.
+  extra_args="$(agent_args_for "$phase")"
+  if [ -n "$extra_args" ]; then
+    set -f  # word-split only, never glob-expand the config string
+    # shellcheck disable=SC2206  # deliberate word-splitting of one config string
+    agent_argv+=($extra_args)
+    set +f
+  fi
+
   # --- run the agent in the phase's named sandbox ---------------------------
   # `sbx exec <sandbox> <agent> <agent argv>` is the non-interactive dispatch
   # shape (docs/cli-shapes.md in the White Castle source repo). `sbx run --name
@@ -405,6 +432,189 @@ run_phase() {
     fi
   fi
   log_status "$status" "$status_detail"
+  return 0
+}
+
+# --- status: one-screen read-only ops digest (issue #38) ---------------------
+# `loop.sh status` prints, per phase: the newest log's tail LOOP_STATUS line
+# plus a display timestamp, the current label-queue depth, and a 7-day
+# LOOP_TOKENS total (UNKNOWN ticks counted separately, never summed in) — plus
+# the label_prefix:blocked issues, which are not per-phase (one blocked label
+# covers both). Deliberately read-only: no lock, no ensure_base_clone, no sbx,
+# no agent — only gh queries (the same read-only network call the empty-queue
+# gate already makes) and local log parsing. Every helper degrades to a
+# labeled "unknown"/"none"/"no ticks yet" rather than erroring, so a fresh
+# install with no logs, a missing config, or a failed gh query all print a
+# sane report instead of dying under set -e.
+
+# Newest log for a phase, or empty when the phase has never ticked.
+newest_status_log() {
+  find "$log_dir" -maxdepth 1 -name "*-$1.log" 2>/dev/null | sort | tail -n 1
+}
+
+# A log filename's embedded YYYYMMDD-HHMMSS timestamp, reformatted for display
+# ("YYYY-MM-DD HH:MM:SS"). Display-only and best-effort: an unexpected shape
+# falls back to the raw string rather than failing.
+format_log_timestamp() {
+  flt_raw="$1"
+  case "$flt_raw" in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9])
+      printf '%s-%s-%s %s:%s:%s' \
+        "${flt_raw:0:4}" "${flt_raw:4:2}" "${flt_raw:6:2}" \
+        "${flt_raw:9:2}" "${flt_raw:11:2}" "${flt_raw:13:2}"
+      ;;
+    *) printf '%s' "$flt_raw" ;;
+  esac
+}
+
+# "last tick" line for one phase: the newest log's tail LOOP_STATUS line plus
+# its display timestamp, or "no ticks yet" when the phase has never run. Always
+# the newest log regardless of age — unlike the 7-day token window below, a
+# stale last-tick status is still the operator-relevant fact.
+last_tick_summary() {
+  lts_log="$(newest_status_log "$1")"
+  if [ -z "$lts_log" ]; then
+    printf 'no ticks yet'
+    return 0
+  fi
+  lts_line="$(grep -E 'LOOP_STATUS:' "$lts_log" 2>/dev/null | tail -n 1 || true)"
+  [ -n "$lts_line" ] || lts_line="LOOP_STATUS: UNKNOWN (no status line found in log)"
+  lts_base="$(basename "$lts_log")"
+  lts_ts="${lts_base%-"$1".log}"
+  printf '%s (%s)' "$lts_line" "$(format_log_timestamp "$lts_ts")"
+}
+
+# Open-issue count for a label. "unknown (...)" — never a crash — when the
+# repo can't be named (empty nwo) or the gh query itself fails.
+label_queue_count() {
+  lqc_label="$1"
+  lqc_nwo="$2"
+  if [ -z "$lqc_nwo" ]; then
+    printf 'unknown (cannot derive owner/repo from REPO_URL)'
+    return 0
+  fi
+  set +e
+  lqc_q="$(gh issue list --label "$lqc_label" --repo "$lqc_nwo" --state open \
+    --json number --jq '.[].number' 2>/dev/null)"
+  lqc_rc=$?
+  set -e
+  if [ "$lqc_rc" -ne 0 ]; then
+    printf 'unknown (gh query failed)'
+    return 0
+  fi
+  if [ -z "$lqc_q" ]; then
+    printf '0 open'
+  else
+    printf '%s open' "$(printf '%s\n' "$lqc_q" | grep -c .)"
+  fi
+}
+
+# The label_prefix:blocked issues, numbered ascending, or "none"/"unknown (...)".
+# Not per-phase: one blocked label covers issues handed off from either phase.
+blocked_issue_summary() {
+  bis_nwo="$1"
+  if [ -z "$bis_nwo" ]; then
+    printf 'unknown (cannot derive owner/repo from REPO_URL)'
+    return 0
+  fi
+  set +e
+  bis_q="$(gh issue list --label "$label_prefix:blocked" --repo "$bis_nwo" --state open \
+    --json number --jq '.[].number' 2>/dev/null)"
+  bis_rc=$?
+  set -e
+  if [ "$bis_rc" -ne 0 ]; then
+    printf 'unknown (gh query failed)'
+    return 0
+  fi
+  if [ -z "$bis_q" ]; then
+    printf 'none'
+    return 0
+  fi
+  bis_list=""
+  while IFS= read -r bis_i; do
+    [ -n "$bis_i" ] || continue
+    bis_list="${bis_list:+$bis_list, }#$bis_i"
+  done <<EOF
+$(printf '%s\n' "$bis_q" | sort -n)
+EOF
+  printf '%s issue(s): %s' "$(printf '%s\n' "$bis_q" | grep -c .)" "$bis_list"
+}
+
+# "N days ago" as a YYYYMMDD-HHMMSS string — the same fixed-width shape as a
+# log filename's timestamp prefix, so recency (timestamp_is_recent) is a plain
+# lexicographic string compare rather than per-log epoch parsing, which is the
+# one thing BSD/macOS `date` and GNU `date` cannot agree on the flags for.
+# Tries BSD/macOS `-v` first, falls back to GNU `-d`.
+days_ago_timestamp() {
+  if date -v-"$1"d +%Y%m%d-%H%M%S >/dev/null 2>&1; then
+    date -v-"$1"d +%Y%m%d-%H%M%S
+  else
+    date -d "-$1 days" +%Y%m%d-%H%M%S
+  fi
+}
+
+# True if timestamp <ts> is >= <cutoff> (both YYYYMMDD-HHMMSS, same width):
+# sorting the pair lexicographically puts the more-recent one last.
+timestamp_is_recent() {
+  [ "$(printf '%s\n%s\n' "$1" "$2" | sort | tail -n 1)" = "$1" ]
+}
+
+# 7-day LOOP_TOKENS total for a phase, summed from logs whose filename
+# timestamp falls within the window. UNKNOWN ticks are counted separately and
+# NEVER summed in — an UNKNOWN figure must never silently read as 0 tokens.
+# "none" when the phase has no in-window logs with any LOOP_TOKENS line at all
+# (e.g. every recent tick was a gated IDLE/BLOCKED, which never write one).
+phase_token_summary() {
+  pts_phase="$1"
+  pts_cutoff="$(days_ago_timestamp 7)"
+  pts_sum=0
+  pts_known=0
+  pts_unknown=0
+  while IFS= read -r pts_log; do
+    [ -n "$pts_log" ] || continue
+    pts_base="$(basename "$pts_log")"
+    pts_ts="${pts_base%-"$pts_phase".log}"
+    timestamp_is_recent "$pts_ts" "$pts_cutoff" || continue
+    pts_tok="$(grep -E '^LOOP_TOKENS:' "$pts_log" 2>/dev/null | tail -n 1 \
+      | sed -E 's/^LOOP_TOKENS:[[:space:]]*//')"
+    [ -n "$pts_tok" ] || continue
+    case "$pts_tok" in
+      UNKNOWN) pts_unknown=$((pts_unknown + 1)) ;;
+      *[!0-9]*) : ;; # defensive: not a plain integer — no signal, not counted either way
+      *) pts_sum=$((pts_sum + pts_tok)); pts_known=$((pts_known + 1)) ;;
+    esac
+  done < <(find "$log_dir" -maxdepth 1 -name "*-$pts_phase.log" 2>/dev/null | sort)
+  if [ "$pts_known" -eq 0 ] && [ "$pts_unknown" -eq 0 ]; then
+    printf 'none'
+  else
+    printf '%s (%s tick(s); %s UNKNOWN)' "$pts_sum" "$pts_known" "$pts_unknown"
+  fi
+}
+
+# The command itself: prints the digest to stdout and returns 0 always — a
+# read-only report never fails the invocation, it just says what it could not
+# determine.
+cmd_status() {
+  echo "White Castle status — ${repo_slug:-(unknown)}"
+  if [ "$WC_CONFIG_OK" -ne 1 ]; then
+    echo "config missing or unreadable ($WC_CONFIG) — showing best-effort defaults"
+  fi
+  echo
+
+  cst_nwo=""
+  if [ -n "${repo_url:-}" ]; then
+    cst_nwo="$(repo_nwo_from_url "$repo_url")"
+  fi
+
+  for cst_phase in implement review; do
+    echo "$cst_phase:"
+    echo "  last tick: $(last_tick_summary "$cst_phase")"
+    echo "  queue:     $(label_queue_count "$label_prefix:$cst_phase" "$cst_nwo")"
+    echo "  tokens 7d: $(phase_token_summary "$cst_phase")"
+    echo
+  done
+
+  echo "blocked ($label_prefix:blocked): $(blocked_issue_summary "$cst_nwo")"
   return 0
 }
 
@@ -446,6 +656,15 @@ block_missing_config() {
 # --- dispatch ----------------------------------------------------------------
 # Each phase runs in its own subshell so its lock trap and vars are isolated.
 main() {
+  # `status` is read-only and runs regardless of config state (it reports a
+  # missing/unreadable config itself, degrading gracefully) — checked before
+  # the config gate below, and never goes through block_missing_config or a
+  # locked run_phase subshell.
+  if [ "$#" -ge 1 ] && [ "$1" = "status" ]; then
+    cmd_status
+    return $?
+  fi
+
   if [ "$WC_CONFIG_OK" -ne 1 ]; then
     # Preserve block_missing_config's exit code: a known phase logs a BLOCK and
     # returns 0, but an unknown phase returns non-zero so a bogus phase can never
@@ -472,7 +691,7 @@ main() {
   case "$phase" in
     implement | review) ( run_phase "$phase" ) ;;
     *)
-      echo "unknown phase: $phase (expected implement or review, or no argument)" >&2
+      echo "unknown phase: $phase (expected implement, review, status, or no argument)" >&2
       return 2
       ;;
   esac

@@ -55,6 +55,10 @@ config_path="$wc_here/config"
 
 # shellcheck source=.whitecastle/lib.sh
 . "$wc_here/lib.sh"
+# shellcheck source=.whitecastle/style.sh
+. "$wc_here/style.sh"
+# shellcheck source=.whitecastle/gum.sh
+. "$wc_here/gum.sh"
 
 # --- config ------------------------------------------------------------------
 # $WC_CONFIG names the target repo's config (default: the `config` installed
@@ -90,18 +94,56 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # asked us to assume defaults. Tests set WC_ASSUME_YES so nothing ever blocks.
 is_interactive() { [ -z "${WC_ASSUME_YES:-}" ] && [ -t 0 ]; }
 
-# ask <prompt> <default>  — prompt for a value, echoing the default when there is
-# no one to answer (non-interactive / WC_ASSUME_YES).
+# ask <prompt> <default> [hint]  — prompt for a value, echoing the default when
+# there is no one to answer (non-interactive / WC_ASSUME_YES). <hint>, if given,
+# prints as dim text on its own line below the prompt — styled mode only (a
+# no-op in plain mode, via wc_hint), so the plain prompt shape is unchanged.
+#
+# gum enhancement (issue #45): once interactivity is established, an
+# additionally-available gum (WC_GUM_ON, set by gum.sh — PATH + stdin TTY +
+# NO_COLOR unset) upgrades the same prompt to a `gum input` text box with
+# <hint> as its placeholder, instead of the read -r line below. Presentation
+# only — the prompt/default/hint arguments, and what a blank reply resolves
+# to, are identical either way.
 ask() {
   ask_prompt="$1"
   ask_default="$2"
+  ask_hint="${3:-}"
   if is_interactive; then
+    if [ "$WC_GUM_ON" -eq 1 ]; then
+      wc_gum_ask "$ask_prompt" "$ask_default" "$ask_hint"
+      return 0
+    fi
+    [ -n "$ask_hint" ] && wc_hint "$ask_hint"
     printf '%s [%s]: ' "$ask_prompt" "$ask_default" >&2
     IFS= read -r ask_reply || ask_reply=""
     if [ -n "$ask_reply" ]; then printf '%s' "$ask_reply"; else printf '%s' "$ask_default"; fi
   else
     printf '%s' "$ask_default"
   fi
+}
+
+# ask_choice <prompt> <default> <hint> <option...>  — prompt for one of a
+# fixed set of <option...> (today: claude/codex per-phase agents,
+# launchd/routine/manual clock type). <hint> may be empty. Non-interactive /
+# WC_ASSUME_YES: echoes <default>, same as `ask`. Interactive without gum:
+# falls back to the plain `ask` text prompt, <hint> included — restoring the
+# pre-#45 dim hint line (byte-identical to pre-#45 behavior) — the option
+# list is a hint only in that mode, never enforced, exactly as the free-text
+# prompts it replaces were. Interactive with gum available: a `gum choose`
+# picker restricted to <option...>, <default> pre-highlighted, <hint> folded
+# into the header. Every mode is presentation-only: same prompt/default/hint
+# arguments and the same resulting config either way.
+ask_choice() {
+  ac_prompt="$1"
+  ac_default="$2"
+  ac_hint="$3"
+  shift 3
+  if is_interactive && [ "$WC_GUM_ON" -eq 1 ]; then
+    wc_gum_choose "$ac_prompt" "$ac_default" "$ac_hint" "$@"
+    return 0
+  fi
+  ask "$ac_prompt" "$ac_default" "$ac_hint"
 }
 
 # pause <message>  — wait for the operator between manual steps; a no-op when
@@ -187,13 +229,13 @@ check_prereqs() {
   # probe (sbx also auto-starts its daemon on first use); `sbx diagnose` is the
   # heavier fallback if a stronger probe is ever wanted.
   if ! have sbx; then
-    warn "  FAIL sbx not found on PATH (install Docker Sandboxes: https://docs.docker.com/ai/sandboxes/)"
+    wc_bad "  " "sbx not found on PATH (install Docker Sandboxes: https://docs.docker.com/ai/sandboxes/)"
     ok=0
   elif ! sbx daemon status >/dev/null 2>&1; then
-    warn "  FAIL sbx daemon not ready (start it with: sbx daemon start)"
+    wc_bad "  " "sbx daemon not ready (start it with: sbx daemon start)"
     ok=0
   else
-    say "  ok   sbx daemon ready"
+    wc_ok "  " "sbx daemon ready"
     # Daemon-ready is not the same as create-ready: probe registry auth so a pull
     # the keychain can't satisfy fails HERE, up front, not opaquely at sbx create
     # — but ONLY when a create can actually happen (issue #25). When both phase
@@ -205,25 +247,25 @@ check_prereqs() {
     # probe with the same `sbx ls` reuse check create_sandbox uses: skip it,
     # without failing, once both are confirmed already there.
     if sbx_sandbox_exists "$(sandbox_for implement)" && sbx_sandbox_exists "$(sandbox_for review)"; then
-      say "  ok   sbx registry auth (skipped: both loop sandboxes already exist, no create needed)"
+      wc_ok "  " "sbx registry auth (skipped: both loop sandboxes already exist, no create needed)"
     elif sbx_registry_auth_ok; then
-      say "  ok   sbx registry auth ready"
+      wc_ok "  " "sbx registry auth ready"
     else
-      warn "  FAIL sbx registry auth — 'sbx create' cannot pull docker/sandbox-templates:* (on macOS registry auth uses the keychain credential helper, which needs a logged-in desktop session, not SSH/headless). Diagnose with: sbx diagnose"
+      wc_bad "  " "sbx registry auth — 'sbx create' cannot pull docker/sandbox-templates:* (on macOS registry auth uses the keychain credential helper, which needs a logged-in desktop session, not SSH/headless). Diagnose with: sbx diagnose"
       ok=0
     fi
   fi
   if have gh && gh auth status >/dev/null 2>&1; then
-    say "  ok   gh authenticated on host"
+    wc_ok "  " "gh authenticated on host"
   else
-    warn "  FAIL gh not authenticated on host (run: gh auth login)"
+    wc_bad "  " "gh not authenticated on host (run: gh auth login)"
     ok=0
   fi
-  if have git; then say "  ok   git present"; else warn "  FAIL git not found on PATH"; ok=0; fi
+  if have git; then wc_ok "  " "git present"; else wc_bad "  " "git not found on PATH"; ok=0; fi
   if have envsubst; then
-    say "  ok   envsubst present"
+    wc_ok "  " "envsubst present"
   else
-    warn "  FAIL envsubst not found (macOS: brew install gettext)"
+    wc_bad "  " "envsubst not found (macOS: brew install gettext)"
     ok=0
   fi
   [ "$ok" -eq 1 ]
@@ -282,6 +324,8 @@ IMPLEMENT_AGENT="$IMPLEMENT_AGENT"
 REVIEW_AGENT="$REVIEW_AGENT"
 IMPLEMENT_MODEL="$IMPLEMENT_MODEL"
 REVIEW_MODEL="$REVIEW_MODEL"
+IMPLEMENT_AGENT_ARGS="$IMPLEMENT_AGENT_ARGS"
+REVIEW_AGENT_ARGS="$REVIEW_AGENT_ARGS"
 VERIFY_CMDS="$VERIFY_CMDS"
 EOF
 }
@@ -292,18 +336,20 @@ EOF
 collect_config() {
   is_interactive || return 0
   say "  collecting config values (Enter keeps the shown default):"
-  REPO_URL="$(ask "    repo URL" "${REPO_URL:-}")"
+  REPO_URL="$(ask "    repo URL" "${REPO_URL:-}" "the target repo's clone URL, e.g. https://github.com/org/repo")"
   # Seed the slug default from the URL just entered (slug_from_url — the same
   # single derivation the engine uses in wc_load_config), so leaving it blank
   # yields a per-repo namespace, never the shared literal 'whitecastle' (issue #11).
-  REPO_SLUG="$(ask "    repo slug" "${REPO_SLUG:-$(slug_from_url "$REPO_URL")}")"
-  LABEL_PREFIX="$(ask "    label prefix" "${LABEL_PREFIX:-}")"
-  BRANCH_PREFIX="$(ask "    branch prefix" "${BRANCH_PREFIX:-}")"
-  IMPLEMENT_AGENT="$(ask "    implement agent (claude|codex)" "${IMPLEMENT_AGENT:-}")"
-  REVIEW_AGENT="$(ask "    review agent (claude|codex)" "${REVIEW_AGENT:-}")"
-  VERIFY_CMDS="$(ask "    verify commands" "${VERIFY_CMDS:-}")"
+  REPO_SLUG="$(ask "    repo slug" "${REPO_SLUG:-$(slug_from_url "$REPO_URL")}" "short name used in paths and log directories")"
+  LABEL_PREFIX="$(ask "    label prefix" "${LABEL_PREFIX:-}" "label brand, e.g. AFK -> AFK:implement")"
+  BRANCH_PREFIX="$(ask "    branch prefix" "${BRANCH_PREFIX:-}" "branch brand, e.g. afk -> afk/42-slug")"
+  IMPLEMENT_AGENT="$(ask_choice "    implement agent (claude|codex)" "${IMPLEMENT_AGENT:-claude}" "agent CLI the implement phase runs" claude codex)"
+  REVIEW_AGENT="$(ask_choice "    review agent (claude|codex)" "${REVIEW_AGENT:-codex}" "agent CLI the review phase runs" claude codex)"
+  VERIFY_CMDS="$(ask "    verify commands" "${VERIFY_CMDS:-}" "command(s) the implement agent runs to verify its work")"
   IMPLEMENT_MODEL="${IMPLEMENT_MODEL:-}"
   REVIEW_MODEL="${REVIEW_MODEL:-}"
+  IMPLEMENT_AGENT_ARGS="${IMPLEMENT_AGENT_ARGS:-}"
+  REVIEW_AGENT_ARGS="${REVIEW_AGENT_ARGS:-}"
   write_config
   load_config
 }
@@ -419,16 +465,22 @@ login_and_verify() {
   # argv (so the check ran the agent, not the probe, and could never pass).
   # `sbx exec` is the non-interactive primitive — it names the command to run
   # explicitly and captures its exit code.
+  wc_spin_start "verifying $agent credentials in $sbx_name"
   if sbx exec "$sbx_name" sh -c "test -f $cred" >/dev/null 2>&1; then
-    say "    ok   $agent credentials present in sandbox"
+    wc_spin_stop
+    wc_ok "    " "$agent credentials present in sandbox"
   else
-    warn "    FAIL $agent not logged in inside $sbx_name"
+    wc_spin_stop
+    wc_bad "    " "$agent not logged in inside $sbx_name"
     verify_problems=$((verify_problems + 1))
   fi
+  wc_spin_start "verifying gh auth in $sbx_name"
   if sbx exec "$sbx_name" gh auth status >/dev/null 2>&1; then
-    say "    ok   gh authenticated in sandbox"
+    wc_spin_stop
+    wc_ok "    " "gh authenticated in sandbox"
   else
-    warn "    FAIL gh not authenticated inside $sbx_name"
+    wc_spin_stop
+    wc_bad "    " "gh not authenticated inside $sbx_name"
     verify_problems=$((verify_problems + 1))
   fi
 }
@@ -493,7 +545,7 @@ EOF
 }
 
 install_clock() {
-  clock="${WC_CLOCK:-$(ask "Clock type [launchd/routine/manual]" launchd)}"
+  clock="${WC_CLOCK:-$(ask_choice "Clock type [launchd/routine/manual]" launchd "" launchd routine manual)}"
   case "$clock" in
     launchd)
       cadence="${WC_CADENCE:-$(ask "Trigger cadence in seconds" "$DEFAULT_CADENCE")}"
@@ -524,6 +576,11 @@ install_clock() {
   esac
 }
 
+# Total wizard stages the step indicator counts against (issue #44): prereqs,
+# config, coding standards, filesystem layout, sandboxes, logins, labels, clock.
+# The final "done" summary is a closing banner, not a numbered stage.
+WC_WIZARD_STEPS=8
+
 wizard() {
   verify_problems=0
   say "White Castle setup"
@@ -531,7 +588,7 @@ wizard() {
   say "  engine      : $engine_path"
   say ""
 
-  say "== prerequisites (nothing is changed until these pass) =="
+  wc_section 1 "$WC_WIZARD_STEPS" "prerequisites (nothing is changed until these pass)"
   if ! check_prereqs; then
     err "prerequisites failed — fix the items above and re-run. No changes made."
     exit 1
@@ -541,16 +598,16 @@ wizard() {
   # Config is created + validated before any state is built, so the plist's
   # WC_CONFIG path exists by the time the clock is installed and a blank required
   # value stops the wizard before it clones, creates sandboxes, or loads a clock.
-  say "== config =="
+  wc_section 2 "$WC_WIZARD_STEPS" "config"
   ensure_config
   say "  repo slug   : $repo_slug"
   say ""
 
-  say "== coding standards =="
+  wc_section 3 "$WC_WIZARD_STEPS" "coding standards"
   handle_coding_standards
   say ""
 
-  say "== filesystem layout =="
+  wc_section 4 "$WC_WIZARD_STEPS" "filesystem layout"
   # Slug-collision guard (issue #11): if ~/loops/<slug>-base already exists but
   # points at a different repo, another installation owns this slug. Refuse to
   # build any state, naming BOTH URLs, rather than fetch/serve the wrong repo.
@@ -565,26 +622,28 @@ wizard() {
     exit 1
   fi
   say "  ensuring fetch-only base clone -> $base_clone"
+  wc_spin_start "cloning/fetching base repo"
   ensure_base_clone /dev/null
+  wc_spin_stop
   ensure_tick_path implement
   ensure_tick_path review
   say ""
 
-  say "== loop sandboxes =="
+  wc_section 5 "$WC_WIZARD_STEPS" "loop sandboxes"
   create_sandbox implement
   create_sandbox review
   say ""
 
-  say "== interactive logins (irreducible: subscriptions, not API keys) =="
+  wc_section 6 "$WC_WIZARD_STEPS" "interactive logins (irreducible: subscriptions, not API keys)"
   login_and_verify implement
   login_and_verify review
   say ""
 
-  say "== AFK labels =="
+  wc_section 7 "$WC_WIZARD_STEPS" "AFK labels"
   create_labels
   say ""
 
-  say "== clock =="
+  wc_section 8 "$WC_WIZARD_STEPS" "clock"
   install_clock
   say ""
 
@@ -682,6 +741,13 @@ doctor() {
       sbx exec "$sbx_name" sh -c "test -f $cred"
     doctor_check "$phase sandbox: gh auth in $sbx_name" \
       sbx exec "$sbx_name" gh auth status
+    # Configured extra agent argv (issue #42) is read-only info, not a pass/fail
+    # check: echo it whenever non-empty so a typo in IMPLEMENT_AGENT_ARGS /
+    # REVIEW_AGENT_ARGS is visible to the operator before the next tick.
+    extra_args="$(agent_args_for "$phase")"
+    if [ -n "$extra_args" ]; then
+      say "  note $phase extra agent args: $extra_args"
+    fi
   done
   say ""
 
