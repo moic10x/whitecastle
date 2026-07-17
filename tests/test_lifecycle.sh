@@ -285,6 +285,46 @@ tc_nonempty_queue_prepares_fresh_clone() {
   assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: DONE"
 }
 
+# --- outcome vocabulary: RETRY for a verdict-less, non-zero agent exit (#54) --
+
+# A transcript with NO parseable LOOP_STATUS line, paired with a non-zero `sbx
+# exec` exit code (the agent process died mid-run — e.g. a transient
+# overloaded-API HTTP 529), is a retryable transient failure, not a
+# human-needed BLOCKED: the next tick just retries on its own, no operator
+# action and no GitHub state change.
+tc_verdictless_nonzero_exit_yields_retry() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  printf 'the agent choked on a 529 mid-run, no verdict written\n' \
+    | wc_stub_stdout_sub sbx exec
+  wc_stub_exit_sub sbx exec 1
+
+  run_loop implement >/dev/null 2>&1
+
+  log="$(phase_log implement)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: RETRY"
+  assert_one_loop_status "$log"
+}
+
+# An EXPLICIT LOOP_STATUS: BLOCKED line the agent wrote itself still yields
+# BLOCKED even when the agent process also exited non-zero — the agent's own
+# verdict always wins over the exit-code inference, which only ever fires when
+# no verdict was written at all.
+tc_explicit_blocked_with_nonzero_exit_stays_blocked() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  printf 'LOOP_STATUS: BLOCKED — needs a human\n' | wc_stub_stdout_sub sbx exec
+  wc_stub_exit_sub sbx exec 1
+
+  run_loop implement >/dev/null 2>&1
+
+  log="$(phase_log implement)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: BLOCKED"
+  assert_one_loop_status "$log"
+}
+
 # A DIRTY tick path is quarantined to a timestamped dir (never deleted), then a
 # fresh clone replaces it.
 tc_dirty_tick_path_is_quarantined() {

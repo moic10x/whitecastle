@@ -28,10 +28,20 @@
 #      prose survives), then run the configured agent CLI (claude or codex),
 #      re-attached to the phase's named sandbox, prompt passed headless. A model
 #      flag is added only when a per-phase pin is set.
-#   5. after the agent exits, read the tick outcome (DONE|CLEAN|IDLE|BLOCKED)
+#   5. after the agent exits, read the tick outcome (DONE|CLEAN|IDLE|BLOCKED|RETRY)
 #      from the agent transcript tail and record its final context-window token
 #      count (best-effort, per-CLI) as a greppable `LOOP_TOKENS:` line; an
 #      unparseable/absent count is `UNKNOWN` and never affects status or exit.
+#      A transcript with NO parseable LOOP_STATUS line AND a non-zero agent exit
+#      (issue #54) is a verdict-less transient failure — e.g. an overloaded-API
+#      HTTP 529 — and maps to RETRY, not BLOCKED: the next tick simply retries
+#      with no operator action and no GitHub state change, so a RETRY tick never
+#      runs the relabel check below and is never counted among the
+#      label_prefix:blocked issues. The same verdict-less transcript with a
+#      ZERO agent exit is still BLOCKED (the agent exited cleanly but produced
+#      no verdict, which does need a human). An explicit but unrecognized
+#      status word is also still BLOCKED, conservatively, regardless of exit
+#      code.
 #      A BLOCKED outcome gets one more check (issue #27): if the presumed
 #      issue still carries the phase label — the prompt's relabel-to-blocked
 #      hand-off did not run — a warning is logged and folded into the tail
@@ -136,14 +146,31 @@ render_prompt() {
 
 # Read the tick outcome from the agent transcript tail. The prompt instructs the
 # agent to end with exactly one `LOOP_STATUS:` line; we take the last one and
-# keep only its status word. A transcript with no parseable status means the
-# agent produced no verdict -> BLOCKED (a human must look).
+# keep only its status word. The second argument is the agent CLI's own exit
+# code ($agent_rc from the sbx exec call), used only to disambiguate a
+# verdict-less transcript (issue #54):
+#   - no parseable status line + non-zero agent exit -> RETRY (a verdict-less
+#     transient failure, e.g. an overloaded-API HTTP 529 mid-run; the next
+#     tick just retries, no operator action needed);
+#   - no parseable status line + zero agent exit -> BLOCKED (the agent exited
+#     cleanly but produced no verdict at all, which does need a human);
+#   - an explicit but unrecognized status word -> BLOCKED regardless of exit
+#     code (unchanged, conservative: a word we don't understand is not
+#     automatically a retryable case).
 extract_status() {
   status_line="$(grep -E 'LOOP_STATUS:' "$1" 2>/dev/null | tail -n 1 || true)"
   status_word="$(printf '%s\n' "$status_line" \
     | sed -E 's/.*LOOP_STATUS:[[:space:]]*([A-Za-z]+).*/\1/')"
+  es_agent_rc="${2:-0}"
   case "$status_word" in
     DONE | CLEAN | IDLE | BLOCKED) printf '%s' "$status_word" ;;
+    '')
+      if [ "$es_agent_rc" -ne 0 ]; then
+        printf 'RETRY'
+      else
+        printf 'BLOCKED'
+      fi
+      ;;
     *) printf 'BLOCKED' ;;
   esac
 }
@@ -422,7 +449,7 @@ run_phase() {
   echo "agent ($agent) exited $agent_rc" >>"$log"
 
   # --- outcome + token cost -------------------------------------------------
-  status="$(extract_status "$transcript")"
+  status="$(extract_status "$transcript" "$agent_rc")"
   tokens="$(extract_tokens "$agent" "$transcript")"
   echo "LOOP_TOKENS: $tokens" >>"$log"
 

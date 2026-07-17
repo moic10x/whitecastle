@@ -95,8 +95,14 @@ explaining what must change. After two bounce-backs the issue goes to `AFK:block
 instead of ping-ponging.
 
 **LOOP_STATUS**:
-The greppable last line of every tick's log — `DONE`, `CLEAN`, `IDLE`, or `BLOCKED`
-— the only signal the operator and clock ever read.
+The greppable last line of every tick's log — `DONE`, `CLEAN`, `IDLE`, `BLOCKED`,
+or `RETRY` — the only signal the operator and clock ever read. `BLOCKED` means a
+human is needed. `RETRY` (issue #54) marks a verdict-less tick — the agent
+transcript has no parseable `LOOP_STATUS:` line — that also exited non-zero,
+e.g. a transient infra error like an overloaded-API HTTP 529: rather than
+paging a human as `BLOCKED` would, the tick is left for the next trigger to
+retry, with no operator action and no GitHub state change. A verdict-less
+transcript that exited zero is still `BLOCKED`.
 
 **Operator**:
 The human who runs setup, watches LOOP_STATUS, merges PRs, and pauses the clock.
