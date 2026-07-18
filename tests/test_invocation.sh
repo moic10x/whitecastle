@@ -570,6 +570,60 @@ tc_render_implement_fresh_path_unchanged() {
     "fresh-issue branch still documented under its original Found none heading"
 }
 
+# Regression (issue #65): a tick that dies after `git push -u origin <branch>`
+# but before `gh pr create` leaves a finished branch on the remote with no PR
+# at all. The "Found none" (no PR match) branch must not jump straight to
+# cutting a fresh branch -- it must first probe for that pushed-but-PR-less
+# branch via `git ls-remote`, scoped to this issue's branch-prefix pattern, with
+# ${BRANCH_PREFIX} rendered (not left as a literal `${BRANCH_PREFIX}` token).
+tc_render_implement_probes_pushed_branch_when_no_pr() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" 'git ls-remote origin "refs/heads/afk/<n>-*"' \
+    "implement prompt probes for a pushed branch by number when no PR matched, \${BRANCH_PREFIX} rendered"
+}
+
+# Proof the second probe derives from config, not a hardcoded "afk/" prefix --
+# mirroring the existing custom-prefix checks for the bounce/stuck markers.
+tc_render_implement_probe_tracks_custom_branch_prefix() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config BRANCH_PREFIX "zz"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" 'git ls-remote origin "refs/heads/zz/<n>-*"' \
+    "second probe tracks custom \${BRANCH_PREFIX}"
+  assert_not_contains "$j" 'refs/heads/afk/<n>-*' \
+    "default branch-prefix probe pattern gone when prefix overridden"
+}
+
+# A matching pushed branch must be adopted the same way as an existing open
+# PR, re-verified rather than trusted blindly, re-checked for a PR on its exact
+# head (guarding against the OTHER half of the same crash window -- a tick
+# dying right after `gh pr create` succeeded, before the first probe's search
+# index caught up), and only then routed to open the still-missing PR -- never
+# straight to cutting a competing fresh branch.
+tc_render_implement_adopts_pushed_branch_like_found_one() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  # Slice out just the "Found none" bullet (between its own heading and the
+  # next numbered step, "2. **Implement.**") so these assertions can't pass on
+  # phrasing that lives in the unrelated "Found one" bullet above it.
+  found_none="${j#*"Found none"}"
+  found_none="${found_none%%"2. **Implement.**"*}"
+  assert_contains "$found_none" "adopt it the same way as" \
+    "matching pushed branch is adopted the same way as an existing open PR" &&
+  assert_contains "$found_none" "git switch <branch>" \
+    "pushed branch is adopted via git switch <branch>" &&
+  assert_contains "$found_none" "verify its" \
+    "adopted pushed branch's state is verified rather than trusted blindly" &&
+  assert_contains "$found_none" "gh pr list --head <branch> --state open" \
+    "re-checks for a PR on the adopted branch's exact head before creating one" &&
+  assert_contains "$found_none" "idempotent on either side of" \
+    "second-probe path states it is idempotent on either side of gh pr create"
+}
+
 # Regression (issue #39): a bounce-back correction evaporated once its issue
 # closed — nothing durable survived a recurring mistake across issues. The
 # review prompt must direct a pattern-worthy bounce-back (one likely to recur,
