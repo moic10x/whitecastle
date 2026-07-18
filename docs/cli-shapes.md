@@ -19,7 +19,9 @@ is only observable from a live run it is called out explicitly below.
 | --- | --- | --- |
 | `codex` | `codex-cli 0.142.4` | argv + text-mode token-reporting shapes observed live during the pong-game E2E QA run (2026-07-15, issue #21); version read-only |
 | `codex` | `codex-cli 0.144.x` (host), `0.144.5` (sandbox) | 0.144.x seen on the exit-gesture verification host (read-only, no live session); 0.144.5 reached *inside* the loop sandbox during QA run #4 (2026-07-17, issue #53) via an upgrade — a live mutation, not a read-only probe. Argv/token shapes NOT re-verified on 0.144.x — see the note below |
+| `codex` | `codex-cli 0.144.4` (host, npm `@openai/codex`) | `codex --version`, `codex features list`, and read-only `strings` inspection of the installed native binary (`codex-darwin-arm64`), used to confirm the `check_for_update_on_startup` config key exists (issue #61 — see the self-update guard section below); no sandbox, login, or live agent session |
 | `claude` | `2.1.209 (Claude Code)` | `claude --version` (read-only) |
+| `claude` | `2.1.214 (Claude Code)` | `claude --version` + read-only `strings` inspection of the installed binary, for the issue #61 self-update investigation (below); no live session |
 | `sbx` | `sbx version v0.35.0` | `sbx version` (read-only) |
 
 The column header dropped its blanket "(read-only)" qualifier because one row
@@ -339,6 +341,66 @@ loop sandbox during QA run #4 (issue #53) — are both now recorded in the
 `## Verified versions` table at the top of this document. The `codex exec`
 argv/token shapes there remain pinned to the 0.142.4 pass and were **not**
 re-verified on 0.144.x; see the "codex 0.144.x" note under that table.
+
+### `wc_agent <agent> selfupdate_guard_argv` — a mechanical self-update guard (issue #61)
+
+PR #60's textual warning (above) did not stop anything mechanically: QA run #4
+observed a bare Enter at codex's update/menu prompt actually upgrade codex
+0.142.4 -> 0.144.5 inside the loop sandbox. Issue #61 asked for a real guard,
+choosing among: pinning the agent version at sandbox provision time, passing a
+no-self-update flag if the CLI supports one, or having the wizard detect/confirm
+before an update proceeds.
+
+**Chosen: a no-self-update flag, for codex only.** `codex`'s `-c, --config
+<key=value>` (verified in `codex --help`, applies to any invocation — bare TUI,
+`codex exec`, etc.) can override any `ConfigToml` field. Read-only `strings`
+inspection of the installed native binary (`@openai/codex` 0.144.4, table
+above) found `check_for_update_on_startup` as one of `ConfigToml`'s own
+top-level fields (not nested under e.g. a `tui` table — confirmed by its
+position in the binary's `"struct ConfigToml with 97 elements"` field-name
+dump, alongside sibling top-level fields like `ghost_snapshot` and
+`disable_paste_burst`), so `-c check_for_update_on_startup=false` needs no
+dotted path. This is the config toggle that gates the update/menu prompt on
+codex's own startup path (`tui/src/update_prompt.rs` in the same binary's debug
+strings): disabling the startup check means there is nothing for a stray Enter
+to act on.
+
+`wc_agent <agent> selfupdate_guard_argv` (lib.sh) sets `WC_AGENT_ARGV` to the
+extra argv this adds — `(-c check_for_update_on_startup=false)` for codex,
+`()` for claude — consumed two ways:
+
+- **Headless (`loop.sh`, defense in depth):** folded straight into `wc_agent
+  codex argv`'s table-built flags, so every `codex exec` tick carries it too
+  (`codex exec -c check_for_update_on_startup=false
+  --dangerously-bypass-approvals-and-sandbox …`), even though a headless tick
+  has no TTY to act on an update prompt in the first place.
+- **Interactive (`setup.sh` `login_and_verify`, the actual regression site):**
+  appended to the `sbx run --name "$sbx_name" -- <argv>` TUI attach used for
+  the operator's agent-CLI login (issue #53), so the operator's own interactive
+  session never performs the startup check either.
+
+**Not verified live, flagged per this document's own discipline:** whether
+`check_for_update_on_startup=false` actually suppresses the *visible*
+update/menu prompt (versus only some other startup check) was not confirmed by
+a live run that reproduces the prompt — doing so would require an outdated
+codex binary and a live TUI session, out of this document's read-only,
+no-sandbox bounds. The field name is unambiguous and its home (`ConfigToml`,
+alongside `update_prompt.rs` in the same binary) is strong circumstantial
+evidence, but a live before/after observation is the open re-verification item
+if this guard is ever seen to not hold. The existing textual warning in
+`login_and_verify` (PR #60) is kept as a belt-and-suspenders fallback for
+exactly this reason.
+
+**Claude: no equivalent guard added.** The QA regression this issue tracks was
+codex-specific. `claude`'s binary (`2.1.214`, table above) does contain its own
+`AutoUpdater`/`autoUpdaterStatus`-related internals and a documented
+`DISABLE_AUTOUPDATER` environment variable (found via the same read-only
+`strings` inspection), but that gates claude's *background* updater, not an
+interactive on-open prompt a bare Enter could select — no evidence of a
+claude-side equivalent to codex's `update_prompt.rs` menu was found. Extending
+this guard to claude would be guessing a fix for a problem not observed there;
+`selfupdate_guard_argv` returns an empty array for claude so its argv is
+byte-for-byte unchanged.
 
 ## `claude` — implement phase (headless)
 
