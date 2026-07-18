@@ -106,6 +106,12 @@ non-zero-exit-without-a-verdict signal is only a *proxy* for "the agent died
 before doing any work": the engine does NOT verify that GitHub state is actually
 unchanged, so `RETRY` is a best-effort inference, not a guarantee that nothing
 was mutated. A verdict-less transcript that exited zero is still `BLOCKED`.
+"No parseable `LOOP_STATUS:` line" is judged against the agent's OWN output: a
+CLI whose transcript echoes the whole rendered prompt (codex) necessarily
+echoes the prompt's own literal `LOOP_STATUS:` examples too, so `extract_status`
+skips past that echoed copy before looking for a verdict — otherwise the
+echo's example reads as an explicit status and a mid-run kill never reaches
+`RETRY` at all (issue #62).
 
 **Operator**:
 The human who runs setup, watches LOOP_STATUS, merges PRs, and pauses the clock.

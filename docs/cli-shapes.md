@@ -312,9 +312,12 @@ sbx exec "$sbx_name" gh auth login
   this does **not** reintroduce the uid/chown pitfall from issue #23.
 - The wizard's `login_and_verify` runs this only when `is_interactive` (there
   is a human present to read the printed device code and complete the web
-  flow) and treats a non-zero exit as **non-fatal** (`|| warn`): the outside
-  `sbx exec "$sbx_name" gh auth status` probe (above) is the real pass/fail
-  gate, run afterward.
+  flow) and the sandbox is not already gh-authenticated (a `sbx exec
+  "$sbx_name" gh auth status` pre-check, `sbx_gh_authenticated`, skips a
+  redundant device flow on provisioned re-runs — issue #63), and treats a
+  non-zero exit as **non-fatal** (`|| warn`): the outside `sbx exec
+  "$sbx_name" gh auth status` probe (above) is the real pass/fail gate, run
+  afterward.
 
 ### `wc_agent <agent> exit_gesture` — leaving the agent TUI (issue #53)
 
@@ -374,10 +377,23 @@ runs claude in plain `-p` text mode, so **the claude (implement) phase never has
 a parseable token figure and its `LOOP_TOKENS` is `UNKNOWN` by design** — this
 is expected, not a failure, and never affects tick status or exit code.
 
-`wc_agent claude tokens` still greps for the JSON `input_tokens`/`total_tokens`
-fields so that a transcript captured in JSON mode (should the invocation ever
-change) is parsed correctly; against a text-mode transcript it simply finds
-nothing and the caller yields `UNKNOWN`.
+**Fixed (issue #64):** `wc_agent claude tokens` used to grep the transcript for
+those same JSON `input_tokens`/`total_tokens` fields "in case the invocation
+ever changes" — but the real `argv` above never passes `--output-format json`,
+so that shape can never appear in a real claude transcript and the grep was
+dead code, silently papering over a structural gap: every claude tick has
+always logged `LOOP_TOKENS: UNKNOWN` (evidence: pong-game QA run 5, issue #64).
+The `tokens` op is now a documented no-op instead — it prints nothing and the
+caller yields `UNKNOWN` — so the code no longer pretends to parse a shape its
+own invocation cannot produce.
+
+Passing `--output-format json` (or `stream-json`) WOULD carry real usage, but
+that same transcript is also what `extract_status` (`loop.sh`) parses for its
+plain `LOOP_STATUS:` line and what the operator reads by hand end to end — a
+JSON-mode transcript would break both, so that trade is deliberately not made
+here. If a future change ever does switch claude's argv to a JSON output
+format, `wc_agent claude tokens` must be revisited together with
+`extract_status` and this doc.
 
 ## `codex` — review phase (headless)
 
@@ -407,6 +423,23 @@ exec --dangerously-bypass-approvals-and-sandbox [-m "<model>"] "<prompt>"
 the verified `codex exec [OPTIONS] [PROMPT]` shape. The v1 build appended `-m`
 *after* the prompt positional (an unverified shape); that is corrected here. The
 `-m` flag is added only when a per-phase model pin is set.
+
+### codex startup update check — known off-switch, deliberately not used (issue #61)
+
+Verified during the issue #61 investigation (read-only `strings` inspection of
+the installed codex 0.144.4 binary; no live session): codex has a top-level
+config field `check_for_update_on_startup` (it sits in the binary's `ConfigToml`
+string cluster adjacent to the `tui/src/update_prompt.rs` module that renders
+the on-open update/menu prompt), and `-c key=value` is a valid global option for
+both the bare TUI and `codex exec`. So `-c check_for_update_on_startup=false` is
+a plausible suppressor for the QA-run-#4 unsolicited-upgrade prompt — though its
+effect on the *visible* prompt was never live-verified.
+
+The engine **deliberately does not pass it**: the operator wants agents on their
+latest versions, so self-update stays enabled by decision (see
+`docs/adr/0003-codex-self-update-unguarded.md`). Consequence of that choice:
+after any observed codex upgrade, the argv and token-reporting shapes in this
+file must be re-verified per the header rule.
 
 ### codex token reporting
 

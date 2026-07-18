@@ -31,6 +31,22 @@ prime_dispatch() {
   printf '%s' "$2" | wc_stub_stdout sbx
 }
 
+# A realistic codex-style transcript PREFIX for <phase>: the CLI banner, the
+# bare `user` role marker, a truncated opening of the rendered prompt, then the
+# prompt's own literal tail — its "## End of run" LOOP_STATUS examples (see
+# .whitecastle/prompts/<phase>.md). None of those closing lines reference a
+# whitelisted config var, so the installed template's raw tail is
+# byte-identical to what render_prompt hands the agent at tick time; reusing
+# it here (rather than hand-copying the wording) means this fixture cannot
+# drift out of sync with the real prompt. This reproduces, verbatim, the shape
+# QA found live on a real codex transcript (issue #62): the agent's own output
+# always comes AFTER this block, never inside it.
+codex_echo_prefix() { # <phase>
+  prompt_tail="$(tail -n 8 "$WC_REPO_ROOT/.whitecastle/prompts/$1.md")"
+  printf 'OpenAI Codex v0.144.5\n--------\nworkdir: /work\nmodel: gpt-5.6-sol\nprovider: openai\napproval: never\nsandbox: danger-full-access\n--------\nuser\n# %s tick — testrepo\n\n...\n\n%s' \
+    "$1" "$prompt_tail"
+}
+
 # ============================================================================
 # Prompt rendering
 # ============================================================================
@@ -554,6 +570,60 @@ tc_render_implement_fresh_path_unchanged() {
     "fresh-issue branch still documented under its original Found none heading"
 }
 
+# Regression (issue #65): a tick that dies after `git push -u origin <branch>`
+# but before `gh pr create` leaves a finished branch on the remote with no PR
+# at all. The "Found none" (no PR match) branch must not jump straight to
+# cutting a fresh branch -- it must first probe for that pushed-but-PR-less
+# branch via `git ls-remote`, scoped to this issue's branch-prefix pattern, with
+# ${BRANCH_PREFIX} rendered (not left as a literal `${BRANCH_PREFIX}` token).
+tc_render_implement_probes_pushed_branch_when_no_pr() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" 'git ls-remote origin "refs/heads/afk/<n>-*"' \
+    "implement prompt probes for a pushed branch by number when no PR matched, \${BRANCH_PREFIX} rendered"
+}
+
+# Proof the second probe derives from config, not a hardcoded "afk/" prefix --
+# mirroring the existing custom-prefix checks for the bounce/stuck markers.
+tc_render_implement_probe_tracks_custom_branch_prefix() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  wc_set_config BRANCH_PREFIX "zz"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  assert_contains "$j" 'git ls-remote origin "refs/heads/zz/<n>-*"' \
+    "second probe tracks custom \${BRANCH_PREFIX}"
+  assert_not_contains "$j" 'refs/heads/afk/<n>-*' \
+    "default branch-prefix probe pattern gone when prefix overridden"
+}
+
+# A matching pushed branch must be adopted the same way as an existing open
+# PR, re-verified rather than trusted blindly, re-checked for a PR on its exact
+# head (guarding against the OTHER half of the same crash window -- a tick
+# dying right after `gh pr create` succeeded, before the first probe's search
+# index caught up), and only then routed to open the still-missing PR -- never
+# straight to cutting a competing fresh branch.
+tc_render_implement_adopts_pushed_branch_like_found_one() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  j="$(wc_journal)"
+  # Slice out just the "Found none" bullet (between its own heading and the
+  # next numbered step, "2. **Implement.**") so these assertions can't pass on
+  # phrasing that lives in the unrelated "Found one" bullet above it.
+  found_none="${j#*"Found none"}"
+  found_none="${found_none%%"2. **Implement.**"*}"
+  assert_contains "$found_none" "adopt it the same way as" \
+    "matching pushed branch is adopted the same way as an existing open PR" &&
+  assert_contains "$found_none" "git switch <branch>" \
+    "pushed branch is adopted via git switch <branch>" &&
+  assert_contains "$found_none" "verify its" \
+    "adopted pushed branch's state is verified rather than trusted blindly" &&
+  assert_contains "$found_none" "gh pr list --head <branch> --state open" \
+    "re-checks for a PR on the adopted branch's exact head before creating one" &&
+  assert_contains "$found_none" "idempotent on either side of" \
+    "second-probe path states it is idempotent on either side of gh pr create"
+}
+
 # Regression (issue #39): a bounce-back correction evaporated once its issue
 # closed — nothing durable survived a recurring mistake across issues. The
 # review prompt must direct a pattern-worthy bounce-back (one likely to recur,
@@ -910,6 +980,13 @@ _status_case() { # <phase> <transcript> <expected-word>
   log="$(phase_log "$1")"
   assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: $3"
   assert_one_loop_status "$log"
+  # None of these plain, hand-written transcripts contain any trace of the
+  # real rendered prompt (unlike the codex-echo fixtures above), so neither
+  # end of it can match here -- the echo-format-change warning (hardening on
+  # #62) must stay silent for every one of these, implement/claude and
+  # review/codex alike.
+  assert_not_contains "$(cat "$log")" "echo format may have changed" \
+    "no prompt echo appears in this transcript at all -- must not warn"
 }
 
 tc_status_done()    { _status_case implement $'working...\nLOOP_STATUS: DONE — implemented #7' DONE; }
@@ -926,6 +1003,87 @@ tc_status_uses_last_line() {
 tc_status_missing_is_blocked() {
   _status_case implement $'the agent said things but never a status line' BLOCKED
 }
+
+# --- issue #62: extract_status must not read the prompt echo as the verdict --
+#
+# Some agent CLIs (codex) echo the ENTIRE rendered prompt into the transcript
+# ahead of their own output, and the prompt's "## End of run" section spells
+# the LOOP_STATUS vocabulary out as literal examples, including a `BLOCKED`
+# one. A naive whole-transcript "take the last match" grep reads that echoed
+# example as the verdict, so a mid-run kill (no genuine verdict, non-zero
+# agent exit) was misreported as an explicit BLOCKED instead of inferred as
+# RETRY — the exact bug a live pong-game QA run found (issue #62).
+
+# (a) Non-zero exit + no genuine verdict, with the prompt echoed ahead of a
+# short real turn that never reaches a verdict before the sandbox is killed
+# (agent exit 137, mirroring the live `sbx stop` mid-tick QA found) -> RETRY,
+# not BLOCKED from the echo's example.
+tc_codex_prompt_echo_verdictless_nonzero_exit_yields_retry() {
+  prime_dispatch review "$(codex_echo_prefix review)"$'\ncodex\nChecking the open PR queue before touching anything.\nexec\n/bin/bash -lc "gh pr list --state open" in /work\n succeeded in 90ms:\n[]'
+  wc_stub_exit_sub sbx exec 137
+
+  run_loop review >/dev/null 2>&1
+
+  log="$(phase_log review)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: RETRY"
+  assert_one_loop_status "$log"
+  assert_not_contains "$(cat "$log")" "echo format may have changed" \
+    "the anchor WAS found here -- no false-positive echo-format-change warning"
+}
+
+# (b) A GENUINE verdict written after the echoed prompt still parses, and
+# "last one wins" still applies to the agent's OWN real output (not to
+# anything inside the echo, whose last LOOP_STATUS-bearing line is the
+# `BLOCKED` example — the wrong word, so this would fail loudly if the fix
+# ever regressed to reading it).
+tc_codex_prompt_echo_genuine_verdict_after_echo_still_parses() {
+  prime_dispatch review "$(codex_echo_prefix review)"$'\ncodex\nLOOP_STATUS: IDLE\nreconsidered after checking CI\nLOOP_STATUS: CLEAN — PR #9 reviewed clean, nothing to change'
+
+  run_loop review >/dev/null 2>&1
+
+  log="$(phase_log review)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: CLEAN"
+  assert_one_loop_status "$log"
+  assert_not_contains "$(cat "$log")" "echo format may have changed" \
+    "the anchor WAS found here -- no false-positive echo-format-change warning"
+}
+
+# (b2) Hardening: if a FUTURE codex build reformats the echo enough that this
+# exact anchor line (the prompt's own last non-blank line) stops appearing
+# verbatim, the search silently reverts to the pre-#62 whole-transcript
+# fallback with no signal at all -- RETRY would go quietly unreachable on
+# codex again. Reusing the real prompt's own FIRST non-blank line (never
+# hand-copied, so it can't drift) proves an echo genuinely happened even
+# though the tail is gone, so extract_status must log a warning about it (to
+# the tick log, never to its own stdout verdict channel) instead of regressing
+# silently.
+tc_codex_prompt_echo_reformatted_tail_logs_warning() {
+  first_line_raw="$(head -n 1 "$WC_REPO_ROOT/.whitecastle/prompts/review.md")"
+  first_line="${first_line_raw//\$\{REPO_SLUG\}/testrepo}"
+  prime_dispatch review "OpenAI Codex v0.150.0"$'\n--------\nuser\n'"$first_line"$'\n\n...\n\nreformatted end-of-run banner, this build no longer prints the old closing examples verbatim\nLOOP_STATUS: CLEAN'
+
+  run_loop review >/dev/null 2>&1
+
+  log="$(phase_log review)"
+  assert_contains "$(cat "$log")" "echo format may have changed" \
+    "prompt's first line present but its anchor (last) line missing -- must warn, not regress silently"
+  assert_one_loop_status "$log"
+}
+
+# (c) claude never echoes the prompt (docs/cli-shapes.md), so its transcripts
+# never contain the rendered prompt's tail for the anchor search to find;
+# every case below this one (and above, except (b2)) runs with a plain
+# synthetic transcript (never the real prompt's own text) and therefore
+# already exercises exactly that fallback path — the whole-transcript search,
+# unchanged from before #62. tc_status_missing_is_blocked and
+# tc_verdictless_nonzero_exit_yields_retry (test_lifecycle.sh) are the two
+# that matter here: same claude/implement default as this file's other cases,
+# one verdict-less at exit 0 (-> BLOCKED), one at non-zero exit (-> RETRY) —
+# both still pass unmodified, including the new echo-format-change warning
+# staying silent for both (asserted directly in each). No new test function
+# is needed for case (c) — it's a fact about the cases already above and
+# below, not a new scenario.
+# ------------------------------------------------------------------------------
 
 # The agent's own LOOP_STATUS lines live in the sidecar transcript, not the log,
 # so the log still carries exactly one (engine-written) LOOP_STATUS line.
@@ -968,11 +1126,37 @@ tc_tokens_codex_next_line_comma() {
   assert_not_contains "$log" "LOOP_TOKENS: UNKNOWN" "the new codex shape must not read as UNKNOWN"
 }
 
-# claude reports usage as JSON fields -> extracted.
-tc_tokens_claude_scripted() {
+# Regression (issue #64): claude's real argv (see tc_implement_invokes_claude_headless)
+# never passes --output-format json, so no real claude transcript is ever
+# JSON-shaped -- the old grep for input_tokens/total_tokens JSON fields was
+# dead code, unreachable from claude's own invocation, and every real claude
+# tick logged LOOP_TOKENS: UNKNOWN despite it. `wc_agent claude tokens` is now
+# a documented no-op. Prove it stays that way even when a scripted transcript
+# HAPPENS to look like an --output-format json result (e.g. from a stray
+# --output-format json usage line elsewhere) -- it must still read UNKNOWN,
+# never scrape the figure.
+tc_tokens_claude_json_shaped_transcript_still_unknown() {
   prime_dispatch implement $'{"type":"result","usage":{"input_tokens":8321}}\nLOOP_STATUS: DONE'
   run_loop implement >/dev/null 2>&1
-  assert_contains "$(cat "$(phase_log implement)")" "LOOP_TOKENS: 8321"
+  log="$(cat "$(phase_log implement)")"
+  assert_contains "$log" "LOOP_TOKENS: UNKNOWN" \
+    "claude token extraction is a documented no-op (issue #64): a JSON-usage-shaped transcript is never parsed"
+  assert_not_contains "$log" "LOOP_TOKENS: 8321" \
+    "the JSON usage figure must never be scraped for claude"
+}
+
+# The documented, common case (issue #64): claude's actual plain-text
+# transcript -- no usage line of any kind, exactly what -p without
+# --output-format produces -- must also read UNKNOWN. Distinct from
+# tc_tokens_missing_is_unknown (unchanged, pre-existing) in intent: this one is
+# the regression test tying the always-UNKNOWN behavior to claude by name.
+tc_tokens_claude_plain_text_transcript_is_unknown() {
+  prime_dispatch implement $'implementing the fix...\nran the tests, all green\nLOOP_STATUS: DONE'
+  run_loop implement >/dev/null 2>&1
+  log="$(cat "$(phase_log implement)")"
+  assert_contains "$log" "LOOP_TOKENS: UNKNOWN" \
+    "claude's real plain-text transcript never carries a parseable token figure"
+  assert_contains "$log" "LOOP_STATUS: DONE" "the unknown token count never disturbs the status"
 }
 
 # Token extraction is strictly per-agent-CLI: prose that merely mentions "tokens"

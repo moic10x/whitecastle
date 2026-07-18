@@ -522,6 +522,24 @@ create_sandbox() {
   fi
 }
 
+# sbx_gh_authenticated <sbx_name>  — probe first (issue #63): true when `sbx
+# exec <sbx_name> gh auth status` reports the sandbox already authenticated.
+# Mirrors the courtesy check_prereqs already extends to registry auth on
+# provisioned installs (sbx_sandbox_exists above lets issue #25 skip the
+# registry-auth probe entirely once both sandboxes already exist) — here it is
+# the interactive `gh auth login` device flow itself that gets skipped once its
+# precondition already holds, rather than run unconditionally into a pointless
+# ~15-minute poll (twice, once per sandbox) on every re-run of an
+# already-provisioned install. Kept as its own function, independent of
+# is_interactive(), so — like preserve_config_value/write_config (issue #52) —
+# the probe/skip decision stays directly testable by sourcing this script and
+# calling it, without a live interactive login the hermetic test harness can
+# never enter.
+sbx_gh_authenticated() {
+  sga_sbx_name="$1"
+  sbx exec "$sga_sbx_name" gh auth status >/dev/null 2>&1
+}
+
 # Print the login checklist, drop the operator into the sandbox (interactive
 # only), then prove the logins from OUTSIDE the sandbox.
 #
@@ -573,14 +591,26 @@ login_and_verify() {
     sbx run --name "$sbx_name" -- || warn "    interactive sbx session exited non-zero"
     trap - INT
     pause "    Press Enter once you have logged into $agent and left with $exit_gesture..."
-    say "    gh auth login (choose GitHub.com -> device flow):"
-    # sbx run is not an option here either: per the OUTSIDE-verification comment
-    # below, `sbx run --name X -- <cmd>` hands <cmd> to the sandbox's BAKED
-    # AGENT as argv, so it would run "$agent gh auth login", never gh itself.
-    # sbx exec is the only primitive that names gh explicitly; it does not
-    # allocate a pty, but gh's device flow (print a URL+code, then poll) never
-    # needs one, so the wizard's own inherited stdin/stdout carry it fine.
-    sbx exec "$sbx_name" gh auth login || warn "    gh auth login exited non-zero — verified below"
+    # Probe before running the device flow (issue #63): `sbx exec` allocates no
+    # tty, so gh's own "already logged in — reauthenticate?" prompt never fires
+    # and an already-authed sandbox would otherwise walk straight into a fresh
+    # device flow with no way to decline it.
+    if sbx_gh_authenticated "$sbx_name"; then
+      say "    gh already authenticated in $sbx_name — skipping gh auth login"
+    else
+      # sbx run is not an option here either: per the OUTSIDE-verification
+      # comment below, `sbx run --name X -- <cmd>` hands <cmd> to the sandbox's
+      # BAKED AGENT as argv, so it would run "$agent gh auth login", never gh
+      # itself. sbx exec is the only primitive that names gh explicitly; it
+      # does not allocate a pty, but gh's device flow (print a URL+code, then
+      # poll) never needs one, so the wizard's own inherited stdin/stdout carry
+      # it fine. With no tty, gh also skips its host/protocol/auth-method
+      # survey entirely and prints the device code directly — the checklist
+      # below says that, rather than promising a GitHub.com/device-flow
+      # choice screen that sbx exec never actually shows.
+      say "    gh auth login (no tty — gh skips its prompts and prints a device code directly):"
+      sbx exec "$sbx_name" gh auth login || warn "    gh auth login exited non-zero — verified below"
+    fi
   else
     say "    (non-interactive: skipping the interactive TUI login)"
   fi
