@@ -991,7 +991,10 @@ tc_codex_prompt_echo_genuine_verdict_after_echo_still_parses() {
 # #62. tc_status_missing_is_blocked and tc_verdictless_nonzero_exit_yields_retry
 # (test_lifecycle.sh) are the two that matter here: same claude/implement
 # default as this file's other cases, one verdict-less at exit 0 (-> BLOCKED),
-# one at non-zero exit (-> RETRY) — both still pass unmodified.
+# one at non-zero exit (-> RETRY) — both still pass unmodified. No new test
+# function is needed for case (c) — it's a fact about the cases already above
+# and below, not a new scenario.
+# ------------------------------------------------------------------------------
 
 # The agent's own LOOP_STATUS lines live in the sidecar transcript, not the log,
 # so the log still carries exactly one (engine-written) LOOP_STATUS line.
