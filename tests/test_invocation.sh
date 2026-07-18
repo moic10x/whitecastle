@@ -926,6 +926,13 @@ _status_case() { # <phase> <transcript> <expected-word>
   log="$(phase_log "$1")"
   assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: $3"
   assert_one_loop_status "$log"
+  # None of these plain, hand-written transcripts contain any trace of the
+  # real rendered prompt (unlike the codex-echo fixtures above), so neither
+  # end of it can match here -- the echo-format-change warning (hardening on
+  # #62) must stay silent for every one of these, implement/claude and
+  # review/codex alike.
+  assert_not_contains "$(cat "$log")" "echo format may have changed" \
+    "no prompt echo appears in this transcript at all -- must not warn"
 }
 
 tc_status_done()    { _status_case implement $'working...\nLOOP_STATUS: DONE — implemented #7' DONE; }
@@ -966,6 +973,8 @@ tc_codex_prompt_echo_verdictless_nonzero_exit_yields_retry() {
   log="$(phase_log review)"
   assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: RETRY"
   assert_one_loop_status "$log"
+  assert_not_contains "$(cat "$log")" "echo format may have changed" \
+    "the anchor WAS found here -- no false-positive echo-format-change warning"
 }
 
 # (b) A GENUINE verdict written after the echoed prompt still parses, and
@@ -981,19 +990,45 @@ tc_codex_prompt_echo_genuine_verdict_after_echo_still_parses() {
   log="$(phase_log review)"
   assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: CLEAN"
   assert_one_loop_status "$log"
+  assert_not_contains "$(cat "$log")" "echo format may have changed" \
+    "the anchor WAS found here -- no false-positive echo-format-change warning"
+}
+
+# (b2) Hardening: if a FUTURE codex build reformats the echo enough that this
+# exact anchor line (the prompt's own last non-blank line) stops appearing
+# verbatim, the search silently reverts to the pre-#62 whole-transcript
+# fallback with no signal at all -- RETRY would go quietly unreachable on
+# codex again. Reusing the real prompt's own FIRST non-blank line (never
+# hand-copied, so it can't drift) proves an echo genuinely happened even
+# though the tail is gone, so extract_status must log a warning about it (to
+# the tick log, never to its own stdout verdict channel) instead of regressing
+# silently.
+tc_codex_prompt_echo_reformatted_tail_logs_warning() {
+  first_line_raw="$(head -n 1 "$WC_REPO_ROOT/.whitecastle/prompts/review.md")"
+  first_line="${first_line_raw//\$\{REPO_SLUG\}/testrepo}"
+  prime_dispatch review "OpenAI Codex v0.150.0"$'\n--------\nuser\n'"$first_line"$'\n\n...\n\nreformatted end-of-run banner, this build no longer prints the old closing examples verbatim\nLOOP_STATUS: CLEAN'
+
+  run_loop review >/dev/null 2>&1
+
+  log="$(phase_log review)"
+  assert_contains "$(cat "$log")" "echo format may have changed" \
+    "prompt's first line present but its anchor (last) line missing -- must warn, not regress silently"
+  assert_one_loop_status "$log"
 }
 
 # (c) claude never echoes the prompt (docs/cli-shapes.md), so its transcripts
 # never contain the rendered prompt's tail for the anchor search to find;
-# every case above and below this one runs with a plain synthetic transcript
-# (never the real prompt's own text) and therefore already exercises exactly
-# that fallback path — the whole-transcript search, unchanged from before
-# #62. tc_status_missing_is_blocked and tc_verdictless_nonzero_exit_yields_retry
-# (test_lifecycle.sh) are the two that matter here: same claude/implement
-# default as this file's other cases, one verdict-less at exit 0 (-> BLOCKED),
-# one at non-zero exit (-> RETRY) — both still pass unmodified. No new test
-# function is needed for case (c) — it's a fact about the cases already above
-# and below, not a new scenario.
+# every case below this one (and above, except (b2)) runs with a plain
+# synthetic transcript (never the real prompt's own text) and therefore
+# already exercises exactly that fallback path — the whole-transcript search,
+# unchanged from before #62. tc_status_missing_is_blocked and
+# tc_verdictless_nonzero_exit_yields_retry (test_lifecycle.sh) are the two
+# that matter here: same claude/implement default as this file's other cases,
+# one verdict-less at exit 0 (-> BLOCKED), one at non-zero exit (-> RETRY) —
+# both still pass unmodified, including the new echo-format-change warning
+# staying silent for both (asserted directly in each). No new test function
+# is needed for case (c) — it's a fact about the cases already above and
+# below, not a new scenario.
 # ------------------------------------------------------------------------------
 
 # The agent's own LOOP_STATUS lines live in the sidecar transcript, not the log,

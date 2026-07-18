@@ -311,6 +311,12 @@ tc_verdictless_nonzero_exit_yields_retry() {
   log="$(phase_log implement)"
   assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: RETRY"
   assert_one_loop_status "$log"
+  # claude never echoes the prompt at all, so extract_status's echo-format-
+  # change hardening (a warning for when the anchor is passed but not found)
+  # must stay silent here -- this plain, echo-free transcript is exactly the
+  # legitimate fallback case, not a regression to flag.
+  assert_not_contains "$(cat "$log")" "echo format may have changed" \
+    "claude never echoes the prompt -- must not warn about a missing anchor"
 }
 
 # An EXPLICIT LOOP_STATUS: BLOCKED line the agent wrote itself still yields

@@ -178,6 +178,18 @@ render_prompt() {
 # a verdict. A CLI that never echoes the prompt (claude) — or no prompt passed
 # at all — leaves no match, and the search silently falls back to the whole
 # transcript, unchanged from before #62.
+#
+# That fallback is silent on purpose for claude (or no prompt at all) — it is
+# the documented, expected shape, not a regression. But the SAME fallback also
+# fires if a future codex build ever reformats its echo enough that this exact
+# tail line stops appearing verbatim, and that case gets no signal by default:
+# RETRY would go quietly unreachable on codex again, exactly like before #62,
+# with nothing to grep for. To tell the two apart without knowing which CLI
+# ran, also check for the prompt's own FIRST non-blank line: if THAT shows up
+# in the transcript but the tail doesn't, an echo genuinely happened here and
+# just lost its anchor — worth a log line so a format change surfaces instead
+# of regressing silently. If neither end of the prompt appears, nothing was
+# ever echoed (the claude case) and nothing is logged.
 extract_status() {
   es_transcript="$1"
   es_agent_rc="${2:?extract_status: missing agent exit code}"
@@ -191,6 +203,11 @@ extract_status() {
         | head -n 1 | cut -d: -f1 || true)"
       if [ -n "$es_anchor_ln" ]; then
         es_search_from=$((es_anchor_ln + 1))
+      else
+        es_head="$(printf '%s\n' "$es_prompt" | awk 'NF { print; exit }')"
+        if [ -n "$es_head" ] && grep -Fq -- "$es_head" "$es_transcript" 2>/dev/null; then
+          echo "extract_status: prompt echo found in $es_transcript but its anchor (last) line is missing — the agent CLI's echo format may have changed, RETRY may be unreachable again (issue #62 regression check)" >>"$log"
+        fi
       fi
     fi
   fi
