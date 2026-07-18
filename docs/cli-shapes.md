@@ -314,9 +314,12 @@ sbx exec "$sbx_name" gh auth login
   this does **not** reintroduce the uid/chown pitfall from issue #23.
 - The wizard's `login_and_verify` runs this only when `is_interactive` (there
   is a human present to read the printed device code and complete the web
-  flow) and treats a non-zero exit as **non-fatal** (`|| warn`): the outside
-  `sbx exec "$sbx_name" gh auth status` probe (above) is the real pass/fail
-  gate, run afterward.
+  flow) and the sandbox is not already gh-authenticated (a `sbx exec
+  "$sbx_name" gh auth status` pre-check, `sbx_gh_authenticated`, skips a
+  redundant device flow on provisioned re-runs — issue #63), and treats a
+  non-zero exit as **non-fatal** (`|| warn`): the outside `sbx exec
+  "$sbx_name" gh auth status` probe (above) is the real pass/fail gate, run
+  afterward.
 
 ### `wc_agent <agent> exit_gesture` — leaving the agent TUI (issue #53)
 
