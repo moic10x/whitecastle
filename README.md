@@ -124,6 +124,7 @@ ending in exactly one greppable status line — the only signal you need to read
 | `CLEAN` | Review found nothing to change |
 | `IDLE` | Empty queue — nothing ran |
 | `BLOCKED` | A human is needed; the log tail says why |
+| `RETRY` | Likely-transient infra failure (e.g. an overloaded-API HTTP 529) — the agent exited non-zero with no verdict, so the next tick retries on its own, no operator action needed (inferred, not verified — see CONTEXT.md) |
 
 Above it, a `LOOP_TOKENS:` line records the agent's reported token usage per
 tick (or `UNKNOWN`), so cost and prompt bloat stay visible.

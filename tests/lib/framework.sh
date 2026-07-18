@@ -17,7 +17,20 @@ wc_run_file() {
   fi
 
   for wc_fn in $wc_fns; do
-    if wc_out="$( ( wc_setup_env; trap wc_teardown_env EXIT; "$wc_fn" ) 2>&1 )"; then
+    # The test body's real exit status must be captured OUTSIDE an `if`
+    # condition: bash suppresses `set -e` inside any subshell that is itself
+    # part of an if/while/&&/|| test, so a mid-test assertion failure (which
+    # relies on errexit to abort the rest of "$wc_fn") would silently keep
+    # running and the subshell's status would just be whatever its last
+    # command returned. Explicitly `set -e` inside the subshell instead, run
+    # it as a plain (non-if) command, and read $? afterward. `set +e`/`set -e`
+    # bracket the call so the outer `set -euo pipefail` doesn't abort this
+    # loop the moment one test fails.
+    set +e
+    wc_out="$( ( set -e; wc_setup_env; trap wc_teardown_env EXIT; "$wc_fn" ) 2>&1 )"
+    wc_rc=$?
+    set -e
+    if [ "$wc_rc" -eq 0 ]; then
       echo "  ok   $wc_fn"
       wc_passed=$((wc_passed + 1))
     else

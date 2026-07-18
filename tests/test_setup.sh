@@ -269,6 +269,56 @@ tc_wizard_verifies_agent_and_gh_auth_from_outside() {
   assert_contains "$j" "sbx exec testrepo-afk-review gh auth status"
 }
 
+# Issue #53: `sbx run --name … --` attaches STRAIGHT INTO the agent TUI — there
+# is no shell, so the old checklist ("in the shell that opens ... 3. exit") was
+# wrong on every count: `gh auth login` cannot run inside a TUI, and a bare
+# "exit" is not how you leave one. Worse, codex can open on an update/menu
+# prompt ("1. Update now / 2. Skip"), where a muscle-memory Enter silently
+# upgrades codex inside the loop sandbox. The step-6 checklist text (printed
+# unconditionally, so this needs no interactive stdin) must reflect the TUI
+# reality, name each agent's real exit gesture, and warn against a blind Enter.
+tc_wizard_step6_instructions_match_agent_tui() {
+  setup="$(install_with_fixture)"
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  # Must NOT claim a shell opens, or tell the operator to run gh auth login
+  # inside it — sbx run drops straight into the agent TUI.
+  assert_not_contains "$out" "In the shell that opens" "no longer implies sbx run opens a shell"
+  # Must warn against blindly pressing Enter at an agent update/menu prompt.
+  assert_contains "$out" "do NOT press Enter" "warns against a blind Enter at an update/menu prompt"
+  # Bind the exit-gesture check to each phase's own block, not the output as a
+  # whole — the fixture config runs claude on implement and codex on review
+  # (tests/lib/harness.sh), so a swapped mapping (claude -> /quit, codex ->
+  # /exit) would still pass an unscoped `assert_contains "$out" "/exit"`
+  # because both phases run and both strings appear SOMEWHERE. Slice on each
+  # phase's own "[phase] sandbox: ..." header (login_and_verify's first
+  # printed line) so each assertion is checked against only that phase's text.
+  implement_block="${out%%\[review\] sandbox:*}"
+  review_block="${out#*\[review\] sandbox:}"
+  assert_contains "$implement_block" "/exit" "claude (implement phase) names /exit"
+  assert_not_contains "$implement_block" "/quit" "claude (implement phase) does not name /quit"
+  assert_contains "$review_block" "/quit" "codex (review phase) names /quit"
+  assert_not_contains "$review_block" "/exit" "codex (review phase) does not name /exit"
+}
+
+# Static source-level guard (issue #53 hardening / PR #60 review). The step-6
+# checklist must never resurrect the "shell" fiction: `sbx run` attaches straight
+# into the agent TUI, there is no shell. tc_wizard_step6_instructions_match_agent_tui
+# above only sees UNCONDITIONALLY-printed lines — the hermetic harness never
+# enters is_interactive(), so an interactive-only string (like the old Ctrl+C
+# note "exits the sandbox shell") slips past it entirely. Grep the wizard SOURCE
+# so no interactive-only line can smuggle the fiction back in: none of these
+# shell-claiming phrases may appear anywhere in setup.sh. (The legitimate
+# mentions — "there is no shell" and "that is a shell command" — match none of
+# them.) The installed payload is a verbatim copy of the source (wc_install_payload).
+tc_setup_source_never_claims_a_shell_opens() {
+  setup="$(wc_install_payload)"
+  src="$(cat "$setup")"
+  assert_not_contains "$src" "sandbox shell" "no 'sandbox shell' fiction in the wizard source"
+  assert_not_contains "$src" "In the shell that opens" "no 'In the shell that opens' checklist wording"
+  assert_not_contains "$src" "shell that opens" "no wording claiming a shell opens"
+  assert_not_contains "$src" "shell opens" "no wording claiming a shell opens"
+}
+
 tc_wizard_creates_three_afk_labels() {
   setup="$(install_with_fixture)"
   WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
@@ -568,6 +618,132 @@ tc_wizard_creates_config_before_clock() {
   assert_file_exists "$p"
   assert_contains "$(cat "$p")" "$WC_CONFIG" "plist WC_CONFIG points at the config"
   assert_file_exists "$WC_CONFIG"
+}
+
+# --- config round-trip: optional keys must survive a wizard rewrite (issue #52) -
+#
+# write_config only ever runs from collect_config, which is a no-op whenever
+# is_interactive() is false — always, under this hermetic harness (WC_ASSUME_YES
+# is set, there is no tty). So the round-trip bug #52 fixes (a re-run's rewrite
+# silently dropping SELF_HOSTED/IMPLEMENT_AGENT_ARGS/REVIEW_AGENT_ARGS) can never
+# be reproduced by driving setup.sh as a black-box subprocess the way every other
+# test in this file does — there is no interactive re-run to trigger. To make the
+# round-trip itself directly testable, setup.sh's `main "$@"` dispatch is guarded
+# to run only when the script is EXECUTED, not sourced (see setup.sh's closing
+# lines), so a test can `.` the installed setup.sh and call the same functions
+# collect_config calls — preserve_config_value and write_config — without any
+# wizard/doctor side effect from the sourcing itself. This is the one deliberate
+# exception to this file's black-box-subprocess convention, scoped to exactly
+# the seam is_interactive() otherwise makes untestable.
+source_installed_setup() {
+  # shellcheck disable=SC1090  # dynamic path into the throwaway test world
+  . "$1"
+}
+
+# An operator hand-sets SELF_HOSTED and the AGENT_ARGS pass-through knobs, then
+# re-runs the wizard. write_config's rewrite (fed by collect_config's
+# preserve_config_value seeding) must reproduce all three, not just the
+# required keys.
+tc_write_config_preserves_hand_set_self_hosted_and_agent_args() {
+  setup="$(wc_install_payload)"
+  wc_set_config SELF_HOSTED "true"
+  wc_set_config IMPLEMENT_AGENT_ARGS "--reasoning-effort low"
+  wc_set_config REVIEW_AGENT_ARGS "--extra-flag"
+
+  source_installed_setup "$setup"
+  load_config
+  SELF_HOSTED="$(preserve_config_value SELF_HOSTED false)"
+  IMPLEMENT_AGENT_ARGS="$(preserve_config_value IMPLEMENT_AGENT_ARGS "")"
+  REVIEW_AGENT_ARGS="$(preserve_config_value REVIEW_AGENT_ARGS "")"
+  write_config
+
+  content="$(cat "$WC_CONFIG")"
+  assert_contains "$content" 'SELF_HOSTED="true"' "a hand-set SELF_HOSTED=true survives write_config's rewrite"
+  assert_contains "$content" 'IMPLEMENT_AGENT_ARGS="--reasoning-effort low"' "IMPLEMENT_AGENT_ARGS survives the rewrite"
+  assert_contains "$content" 'REVIEW_AGENT_ARGS="--extra-flag"' "REVIEW_AGENT_ARGS survives the rewrite"
+}
+
+# With no existing value to preserve, preserve_config_value falls back to the
+# given default — SELF_HOSTED defaults to "false" (matching config.example),
+# never blank and never "true" by surprise; the other pass-through knobs
+# default to empty, same as today.
+tc_preserve_config_value_defaults_when_key_absent() {
+  setup="$(wc_install_payload)"   # default test config carries no SELF_HOSTED/AGENT_ARGS keys
+  source_installed_setup "$setup"
+  load_config
+  assert_eq "$(preserve_config_value SELF_HOSTED false)" "false" \
+    "SELF_HOSTED defaults to false when absent from config"
+  assert_eq "$(preserve_config_value IMPLEMENT_AGENT_ARGS "")" "" \
+    "IMPLEMENT_AGENT_ARGS defaults to empty when absent from config"
+}
+
+# write_config always emits SELF_HOSTED, so a re-run's config carries it even
+# when the operator never touched it (the historical bug: it was omitted
+# entirely, so re-running silently erased whatever value was there).
+tc_write_config_always_emits_self_hosted_key() {
+  setup="$(wc_install_payload)"
+  source_installed_setup "$setup"
+  load_config
+  # write_config (defined in the dynamically-sourced setup.sh) reads all three
+  # by name, so shellcheck can't see the use across the `.` boundary.
+  # shellcheck disable=SC2034
+  SELF_HOSTED="$(preserve_config_value SELF_HOSTED false)"
+  # shellcheck disable=SC2034
+  IMPLEMENT_AGENT_ARGS="$(preserve_config_value IMPLEMENT_AGENT_ARGS "")"
+  # shellcheck disable=SC2034
+  REVIEW_AGENT_ARGS="$(preserve_config_value REVIEW_AGENT_ARGS "")"
+  write_config
+  assert_contains "$(cat "$WC_CONFIG")" 'SELF_HOSTED="false"' \
+    "write_config emits SELF_HOSTED even on a config that never had one"
+}
+
+# --- config discard warning: rewrite warns about keys it does not manage (#52) --
+#
+# The wizard rewrite (write_config) re-emits ONLY WC_MANAGED_KEYS, so a truly
+# unknown hand-added key is dropped. The spec offered a WARNING on discard rather
+# than round-tripping arbitrary keys; warn_discarded_config_keys provides it.
+# Like the #52 round-trip tests, this bypasses is_interactive() (which the
+# hermetic harness never enters) by sourcing the installed setup.sh and calling
+# the function directly, scoped to exactly the seam is_interactive makes untestable.
+
+# An operator hand-adds a key the wizard neither collects nor preserves, then
+# re-runs: the rewrite would silently drop it, so warn_discarded_config_keys must
+# warn (to stderr) and NAME the key before write_config overwrites the file.
+tc_warn_discarded_config_keys_names_unknown_key() {
+  setup="$(wc_install_payload)"
+  wc_set_config MY_CUSTOM_FLAG "x"   # neither collected nor preserved -> unmanaged
+  source_installed_setup "$setup"
+  out="$(warn_discarded_config_keys "$WC_CONFIG" 2>&1)"
+  assert_contains "$out" "MY_CUSTOM_FLAG" "warns, naming the unmanaged key it will discard"
+  assert_contains "$out" "discard" "frames it as a discard warning"
+}
+
+# A config with only wizard-managed keys (the default test config) has nothing to
+# discard, so warn_discarded_config_keys must stay silent — no false alarm on a
+# clean re-run.
+tc_warn_discarded_config_keys_silent_when_all_managed() {
+  setup="$(wc_install_payload)"   # default test config carries only managed keys
+  source_installed_setup "$setup"
+  out="$(warn_discarded_config_keys "$WC_CONFIG" 2>&1)"
+  assert_eq "$out" "" "no warning when every key in the config is wizard-managed"
+}
+
+# The managed keys themselves — required and optional alike — must never be
+# reported as discarded: they ARE round-tripped by write_config. Seed every
+# optional/pass-through key (SELF_HOSTED, the AGENT_ARGS/MODEL knobs) explicitly
+# so a regression that dropped one from WC_MANAGED_KEYS would wrongly warn here.
+tc_warn_discarded_config_keys_does_not_flag_managed_optional_keys() {
+  setup="$(wc_install_payload)"
+  wc_set_config SELF_HOSTED "true"
+  wc_set_config IMPLEMENT_AGENT_ARGS "--reasoning-effort low"
+  wc_set_config REVIEW_AGENT_ARGS "--extra-flag"
+  wc_set_config UNMANAGED_ONE "a"   # the only truly unmanaged key present
+  source_installed_setup "$setup"
+  out="$(warn_discarded_config_keys "$WC_CONFIG" 2>&1)"
+  assert_contains "$out" "UNMANAGED_ONE" "still names a genuinely unmanaged key"
+  assert_not_contains "$out" "SELF_HOSTED" "a managed key is round-tripped, never flagged"
+  assert_not_contains "$out" "IMPLEMENT_AGENT_ARGS" "a managed key is round-tripped, never flagged"
+  assert_not_contains "$out" "REVIEW_AGENT_ARGS" "a managed key is round-tripped, never flagged"
 }
 
 # A blank REQUIRED value (not just REPO_URL) stops the wizard before any mutation.

@@ -1,12 +1,18 @@
 # shellcheck shell=bash
 #
-# Assertion helpers. Each prints a diagnostic to stderr and returns non-zero on
-# failure; under `set -e` in a test function that aborts the test, which the
-# framework records as FAIL. Assert only observable behaviour.
+# Assertion helpers. Each prints a diagnostic to stderr on failure. Assert only
+# observable behaviour.
+#
+# wc_fail exits the enclosing test subshell immediately (rather than merely
+# `return`ing non-zero to its direct caller). A `return` here would only unwind
+# out of wc_fail itself — the tc_* function would keep running past a mid-test
+# assertion failure, and the framework would only see the *last* command's
+# status. Every tc_* runs inside its own subshell (see wc_run_file), so `exit`
+# here ends just that one test, not the whole suite.
 
 wc_fail() {
   echo "ASSERT FAIL: $*" >&2
-  return 1
+  exit 1
 }
 
 # assert_eq <actual> <expected> [msg]
@@ -28,6 +34,17 @@ assert_not_contains() {
     *"$2"*) wc_fail "[$1] unexpectedly contains [$2] ${3:-}" ;;
     *) : ;;
   esac
+}
+
+# assert_contains_wrapped <haystack> <part1> <part2> [msg]  — asserts a needle
+# that the source markdown's own hard line-wrap split across two physical lines.
+# The rendered prompt is journaled %q-quoted, so that source newline survives as
+# a literal two-char "\n" (not a space): a single needle spanning the wrap would
+# never match regardless of wording. Each half lands within one physical source
+# line, so assert the two halves separately.
+assert_contains_wrapped() {
+  assert_contains "$1" "$2" "${4:-}"
+  assert_contains "$1" "$3" "${4:-}"
 }
 
 # assert_file_exists <path> [msg]

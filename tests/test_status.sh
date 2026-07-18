@@ -153,6 +153,20 @@ tc_status_reports_no_blocked_issues() {
   assert_contains "$out" "blocked (AFK:blocked): none"
 }
 
+# A RETRY tick (issue #54) is a verdict-less transient failure that the engine
+# does not itself act on, so it must never be counted among label_prefix:blocked
+# issues. blocked_issue_summary only ever reflects the AFK:blocked label
+# query, never log content — a RETRY log sitting in the log dir changes
+# nothing about the reported blocked count, and the last-tick line still
+# echoes RETRY distinctly rather than folding it into BLOCKED.
+tc_status_retry_tick_does_not_bump_blocked_count() {
+  write_log implement 1 $'agent (claude) exited 1\nLOOP_STATUS: RETRY — implement via claude (agent exit 1)'
+  printf '' | wc_stub_stdout_sub gh issue
+  out="$(run_loop status)"
+  assert_contains "$out" "LOOP_STATUS: RETRY" "last tick reports RETRY distinctly"
+  assert_contains "$out" "blocked (AFK:blocked): none" "a RETRY tick must never bump the blocked count"
+}
+
 # ============================================================================
 # Unparseable REPO_URL: degrades gracefully, no gh call at all.
 # ============================================================================

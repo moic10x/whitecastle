@@ -247,6 +247,7 @@ ensure_base_clone() {
 #   wc_agent <agent> argv    <prompt> <model>  -> sets array WC_AGENT_ARGV
 #   wc_agent <agent> tokens  <transcript>      -> prints the token count (or nothing)
 #   wc_agent <agent> credfile                  -> prints the in-container cred path
+#   wc_agent <agent> exit_gesture              -> prints the interactive-TUI exit command
 #
 # Returns 3 for an unknown agent (any operation).
 wc_agent() {
@@ -270,6 +271,12 @@ wc_agent() {
         credfile)
           # shellcheck disable=SC2016  # $HOME is literal: expanded in-container, not on host
           printf '%s' '$HOME/.claude/.credentials.json'
+          ;;
+        exit_gesture)
+          # `sbx run --name … --` attaches straight into the claude TUI (issue
+          # #53) — there is no shell, so "exit" does nothing useful. `/exit` is
+          # claude's own slash command to leave the session.
+          printf '%s' '/exit'
           ;;
       esac
       ;;
@@ -296,6 +303,13 @@ wc_agent() {
         credfile)
           # shellcheck disable=SC2016  # $HOME is literal: expanded in-container, not on host
           printf '%s' '$HOME/.codex/auth.json'
+          ;;
+        exit_gesture)
+          # Same reasoning as claude above: `sbx run` attaches straight into
+          # the codex TUI. `/quit` is codex's own slash command to leave it —
+          # NOT "exit", and NOT a bare Enter (which can trigger codex's
+          # update/menu prompt instead of leaving the session).
+          printf '%s' '/quit'
           ;;
       esac
       ;;

@@ -366,7 +366,9 @@ tc_render_review_checks_evidence_before_reading_the_diff() {
   after_gate="${j#*"CI gate"}"
   assert_contains "$after_gate" "## Verification evidence" \
     "evidence check renders after the CI gate, never before it"
-  assert_contains "$j" "do not review the diff at all" \
+  # "disqualifies the PR — do" / "not review the diff at all." wrap across two
+  # source lines; assert each half (see assert_contains_wrapped).
+  assert_contains_wrapped "$j" "disqualifies the PR" "not review the diff at all" \
     "review prompt skips the rest of the review when evidence fails"
   assert_contains "$j" "Only once the evidence section passes this check" \
     "review process proper only starts after evidence passes"
@@ -684,7 +686,9 @@ tc_render_stuck_third_strike_blocks_before_any_work() {
     "prompt names the third-strike condition"
   assert_contains "$j" "AFK:blocked" \
     "third strike relabels to the blocked label"
-  assert_contains "$j" "not another blocker, so do *not* prefix it with the marker" \
+  # "...so do *not*" / "prefix it with the marker:" wrap across two source
+  # lines; assert each half (see assert_contains_wrapped).
+  assert_contains_wrapped "$j" "not another blocker, so do *not*" "prefix it with the marker" \
     "third-strike hand-off comment is explicitly unmarked"
   assert_contains "$j" "needs a human after repeated attempts" \
     "third strike ends LOOP_STATUS: BLOCKED with a repeated-attempts reason"
@@ -703,6 +707,11 @@ tc_missing_template_blocks() {
 
   mkdir -p "$WC_ROOT/nopayload"
   cp "$WC_REPO_ROOT/.whitecastle/loop.sh" "$WC_ROOT/nopayload/loop.sh"
+  # lib.sh must come along too: loop.sh sources it unconditionally before it
+  # ever reaches render_prompt, so omitting it dies on a missing-source error,
+  # never the template-missing BLOCK this test means to exercise. Only
+  # prompts/ is deliberately left out.
+  cp "$WC_REPO_ROOT/.whitecastle/lib.sh" "$WC_ROOT/nopayload/lib.sh"
   bash "$WC_ROOT/nopayload/loop.sh" implement >/dev/null 2>&1
 
   log="$(phase_log implement)"
