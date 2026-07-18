@@ -424,6 +424,23 @@ the verified `codex exec [OPTIONS] [PROMPT]` shape. The v1 build appended `-m`
 *after* the prompt positional (an unverified shape); that is corrected here. The
 `-m` flag is added only when a per-phase model pin is set.
 
+### codex startup update check — known off-switch, deliberately not used (issue #61)
+
+Verified during the issue #61 investigation (read-only `strings` inspection of
+the installed codex 0.144.4 binary; no live session): codex has a top-level
+config field `check_for_update_on_startup` (it sits in the binary's `ConfigToml`
+string cluster adjacent to the `tui/src/update_prompt.rs` module that renders
+the on-open update/menu prompt), and `-c key=value` is a valid global option for
+both the bare TUI and `codex exec`. So `-c check_for_update_on_startup=false` is
+a plausible suppressor for the QA-run-#4 unsolicited-upgrade prompt — though its
+effect on the *visible* prompt was never live-verified.
+
+The engine **deliberately does not pass it**: the operator wants agents on their
+latest versions, so self-update stays enabled by decision (see
+`docs/adr/0003-codex-self-update-unguarded.md`). Consequence of that choice:
+after any observed codex upgrade, the argv and token-reporting shapes in this
+file must be re-verified per the header rule.
+
 ### codex token reporting
 
 `codex exec` surfaces token usage two ways: a human-readable end-of-run summary
