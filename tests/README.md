@@ -64,19 +64,34 @@ json`) to a sidecar and derives its plain-text transcript from the sidecar's
 `.result` field via `jq`. Since the engine's `sbx exec` dispatch is what a test
 scripts (`wc_stub_stdout sbx`), a claude-phase transcript fixture must be
 shaped like that JSON document, not plain text. `wc_claude_json <result-text>
-[total-tokens]` builds it (via real `jq -n`, so embedded newlines/quotes
+[context-tokens]` builds it (via real `jq -n`, so embedded newlines/quotes
 round-trip safely):
 
 ```sh
 wc_claude_json 'LOOP_STATUS: DONE' | wc_stub_stdout sbx   # no usage field -> LOOP_TOKENS: UNKNOWN
-wc_claude_json 'LOOP_STATUS: DONE' 8321 | wc_stub_stdout sbx   # usage.total_tokens: 8321
+wc_claude_json 'LOOP_STATUS: DONE' 8321 | wc_stub_stdout sbx   # usage + a single iterations entry summing to 8321
 ```
 
-`prime_dispatch`/`prime_relabel_check` (`test_invocation.sh`) and the
-implement-phase cases in `test_lifecycle.sh` already route their transcript
-text through this helper whenever the phase is `implement` (claude); the
-review phase (codex) keeps scripting plain text directly, since the codex
-capture path is unchanged (issue #67 leaves it byte-for-byte untouched).
+The second form matches the verified live shape (claude CLI 2.1.214,
+2026-07-18 — see `docs/cli-shapes.md`): a top-level `.usage` object with the
+four real fields (`input_tokens`, `cache_creation_input_tokens`,
+`cache_read_input_tokens`, `output_tokens`) plus a single-entry
+`.usage.iterations` array carrying the same four values, with the whole
+<context-tokens> figure placed on `output_tokens`. Tests exercising the
+last-iterations-entry-wins rule, a bare top-level `.usage` with no
+`iterations` key, or a partially-missing `.usage` build their own JSON
+directly via `jq -n` instead (see the `LOOP_TOKENS` section of
+`test_invocation.sh`), since those shapes need values `wc_claude_json`'s
+two-argument form does not express.
+
+`wc_script_agent_stdout <phase> <text>` (`tests/lib/harness.sh`) wraps this
+phase-conditionally: implement (claude) routes `<text>` through
+`wc_claude_json` before scripting it as the sandbox's stdout; every other
+phase (review, codex) scripts `<text>` as-is, since codex's raw stdout IS the
+transcript, byte-for-byte unchanged by issue #67. `prime_dispatch`/
+`prime_relabel_check` (`test_invocation.sh`) both call it; the implement-phase
+cases in `test_lifecycle.sh` call `wc_claude_json` directly for the same
+effect.
 
 ## Installing the payload into a throwaway target
 

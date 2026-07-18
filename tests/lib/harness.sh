@@ -140,21 +140,59 @@ wc_install_payload() {
 
 # --- claude JSON sidecar fixtures (issue #67) ---------------------------------
 
-# wc_claude_json <result-text> [total-tokens]  — builds a claude
+# wc_claude_json <result-text> [context-tokens]  — builds a claude
 # `--output-format json` sidecar payload for tests: <result-text> becomes the
 # `.result` field (exactly what the derived transcript will read once loop.sh
-# runs it through `jq -r '.result'`), with an optional numeric
-# `.usage.total_tokens` field when a second argument is given (omitted
-# entirely otherwise, matching a real sidecar that carries no usage at all).
+# runs it through `jq -r '.result'`).
+#
+# With no second argument, the sidecar carries no `.usage` field at all,
+# matching a real sidecar that failed to report usage — the ordinary shape for
+# a test that isn't about tokens (most callers here).
+#
+# With <context-tokens> given, the sidecar matches the verified live shape
+# (issue #67 follow-up, code review finding; claude CLI 2.1.214, 2026-07-18 —
+# see docs/cli-shapes.md): a top-level `.usage` object with the four real
+# fields (`input_tokens`, `cache_creation_input_tokens`,
+# `cache_read_input_tokens`, `output_tokens`) plus a single-entry
+# `.usage.iterations` array carrying the same four values (a real sidecar's
+# cumulative usage and a one-iteration session always agree). All of
+# <context-tokens> is placed on `output_tokens` (the other three fields are
+# 0) purely so the resulting four-field sum equals it exactly — callers that
+# just need a specific total don't need to care about the per-field split.
+# Tests exercising the last-iterations-entry-wins rule, a bare top-level
+# `.usage` with no `iterations` key, or a partially-missing `.usage` build
+# their own JSON directly via `jq -n`, following this shape (see
+# tests/test_invocation.sh's LOOP_TOKENS section).
+#
 # Built with `jq -n` (not hand-assembled) so embedded newlines/quotes in
 # <result-text> round-trip safely as valid JSON.
 wc_claude_json() {
   if [ $# -ge 2 ]; then
     jq -n --arg result "$1" --argjson tokens "$2" \
-      '{type:"result", subtype:"success", is_error:false, result:$result, usage:{total_tokens:$tokens}}'
+      '{type:"result", subtype:"success", is_error:false, result:$result,
+        usage:{input_tokens:0, cache_creation_input_tokens:0, cache_read_input_tokens:0, output_tokens:$tokens,
+               iterations:[{input_tokens:0, cache_creation_input_tokens:0, cache_read_input_tokens:0, output_tokens:$tokens}]}}'
   else
     jq -n --arg result "$1" \
       '{type:"result", subtype:"success", is_error:false, result:$result}'
+  fi
+}
+
+# wc_script_agent_stdout <phase> <text>  — scripts the sandbox's stdout for a
+# tick, matching each phase's real invocation shape (issue #67): the implement
+# phase (claude) always runs with --output-format json now, so its raw stdout
+# is a JSON document, not <text> itself — <text> must be wrapped as a claude
+# JSON sidecar (`wc_claude_json`, no usage field, the ordinary shape for a
+# case that isn't about tokens) before being scripted. Every other phase
+# (review, codex) scripts <text> as-is: codex's raw stdout IS the transcript,
+# byte-for-byte unchanged by issue #67. Shared by prime_dispatch and
+# prime_relabel_check (tests/test_invocation.sh) so this phase-conditional
+# wrapping is defined in exactly one place.
+wc_script_agent_stdout() {
+  if [ "$1" = "implement" ]; then
+    wc_claude_json "$2" | wc_stub_stdout sbx
+  else
+    printf '%s' "$2" | wc_stub_stdout sbx
   fi
 }
 

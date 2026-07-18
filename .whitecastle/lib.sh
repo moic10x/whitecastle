@@ -274,25 +274,40 @@ wc_agent() {
           if [ -n "$2" ]; then WC_AGENT_ARGV+=(--model "$2"); fi
           ;;
         tokens)
-          # Fixed (issue #67, follow-up to #64): `argv` above now always passes
-          # --output-format json, so every claude tick's raw stdout IS the JSON
-          # shape this reads -- no longer dead code. $1 here is the JSON
-          # SIDECAR file loop.sh captured that raw stdout to, NOT the derived
+          # Rewritten (issue #67 follow-up, code review): the prior filter's
+          # preferred usage.total_tokens branch was never live-verified and,
+          # per LIVE VERIFICATION against claude CLI 2.1.214 on this host
+          # (`claude -p 'Reply with exactly: ok' --output-format json`,
+          # 2026-07-18 -- docs/cli-shapes.md), that field does not exist;
+          # the branch never fired and is dropped, per the repo's
+          # verified-never-guessed rule. $1 here is the JSON SIDECAR file
+          # loop.sh captured claude's raw stdout to, NOT the derived
           # plain-text transcript (which has no usage field at all, only the
-          # agent's reply text). Prefer a combined usage.total_tokens field
-          # when present; otherwise sum usage.input_tokens + usage.output_tokens
-          # (cache read/creation tokens are deliberately left out of the sum --
-          # not documented as part of "total tokens", and folding them in would
-          # silently inflate the figure past what a human comparing it to the
-          # API dashboard would expect). A missing/unparseable sidecar or an
-          # absent usage block prints nothing, so the caller (extract_tokens in
-          # loop.sh) yields UNKNOWN -- same best-effort, never-fails-the-tick
-          # contract as codex's grep below.
+          # agent's reply text).
+          #
+          # Verified shape: top-level .usage carries CUMULATIVE totals for the
+          # whole session (input_tokens, cache_creation_input_tokens,
+          # cache_read_input_tokens, output_tokens, plus fields this filter
+          # ignores). .usage.iterations is an array of per-API-message usage
+          # entries with those same four fields; its LAST element describes
+          # the final API call, and that entry's four-field sum IS the final
+          # context-window occupancy the loop.sh step-5 comment promises
+          # (comparable to codex's figure) -- so it is preferred over the
+          # cumulative top-level figure. Fall back to the same four-field sum
+          # over the cumulative top-level .usage when iterations is
+          # absent/empty (each field defaults to 0 via `//`, so a
+          # partially-missing usage object still degrades to a number rather
+          # than failing outright). A sidecar with neither yields nothing, so
+          # the caller (extract_tokens in loop.sh) yields UNKNOWN -- same
+          # best-effort, never-fails-the-tick contract as codex's grep below.
           jq -r '
-            if (.usage == null) then empty
-            elif (.usage.total_tokens != null) then .usage.total_tokens
-            elif (.usage.input_tokens != null or .usage.output_tokens != null)
-              then ((.usage.input_tokens // 0) + (.usage.output_tokens // 0))
+            def four_sum:
+              ((.input_tokens // 0) + (.cache_read_input_tokens // 0)
+                + (.cache_creation_input_tokens // 0) + (.output_tokens // 0));
+            if ((.usage.iterations // []) | length) > 0 then
+              (.usage.iterations[-1] | four_sum)
+            elif (.usage != null) then
+              (.usage | four_sum)
             else empty end
           ' "$1" 2>/dev/null
           ;;

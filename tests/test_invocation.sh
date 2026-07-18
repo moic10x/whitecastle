@@ -38,11 +38,7 @@ prime_dispatch() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
   printf '1\n' | wc_stub_stdout gh
-  if [ "$1" = "implement" ]; then
-    wc_claude_json "$2" | wc_stub_stdout sbx
-  else
-    printf '%s' "$2" | wc_stub_stdout sbx
-  fi
+  wc_script_agent_stdout "$1" "$2"
 }
 
 # A realistic codex-style transcript PREFIX for <phase>: the CLI banner, the
@@ -1154,36 +1150,84 @@ tc_tokens_codex_next_line_comma() {
   assert_not_contains "$log" "LOOP_TOKENS: UNKNOWN" "the new codex shape must not read as UNKNOWN"
 }
 
-# Fixed (issue #67, follow-up to #64): claude's real argv now always passes
-# --output-format json (see tc_implement_invokes_claude_headless), so its raw
-# stdout IS the JSON-sidecar shape `wc_agent claude tokens` reads -- no longer
-# dead code. A sidecar carrying a genuine usage.total_tokens field must now
-# produce a numeric LOOP_TOKENS, the core acceptance criterion of #67.
-tc_tokens_claude_reports_real_usage() {
+# Fixed (issue #67, follow-up to #64 and to a code-review finding on this
+# issue): claude's real argv now always passes --output-format json (see
+# tc_implement_invokes_claude_headless), so its raw stdout IS the JSON-sidecar
+# shape `wc_agent claude tokens` reads -- no longer dead code. Per LIVE
+# VERIFICATION against claude CLI 2.1.214 (docs/cli-shapes.md, 2026-07-18),
+# usage.total_tokens does not exist; the real fields are the four-field sum
+# (input_tokens + cache_read_input_tokens + cache_creation_input_tokens +
+# output_tokens), and the LAST entry of usage.iterations -- the final API
+# call -- is preferred over the cumulative top-level usage. This fixture has
+# TWO iterations entries whose four-field sums differ from each other AND from
+# the cumulative top-level usage, so a filter that summed the wrong thing
+# (first entry, or the top-level cumulative figure) would report a different,
+# wrong number here -- the core acceptance criterion of this issue's review
+# fix.
+tc_tokens_claude_last_iteration_wins() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
   printf '1\n' | wc_stub_stdout gh
-  wc_claude_json 'LOOP_STATUS: DONE' 8321 | wc_stub_stdout sbx
+  jq -n '{type:"result", subtype:"success", is_error:false, result:"LOOP_STATUS: DONE",
+          usage:{input_tokens:12, cache_creation_input_tokens:7458, cache_read_input_tokens:14968, output_tokens:5,
+                 iterations:[
+                   {input_tokens:10, cache_creation_input_tokens:5, cache_read_input_tokens:20, output_tokens:1},
+                   {input_tokens:2, cache_creation_input_tokens:7453, cache_read_input_tokens:14948, output_tokens:4}
+                 ]}}' \
+    | wc_stub_stdout sbx
   run_loop implement >/dev/null 2>&1
   log="$(cat "$(phase_log implement)")"
-  assert_contains "$log" "LOOP_TOKENS: 8321" \
-    "claude's real JSON usage.total_tokens figure is now parsed (issue #67)"
+  assert_contains "$log" "LOOP_TOKENS: 22407" \
+    "the LAST iterations entry's four-field sum wins (2+14948+7453+4) -- not the first entry's 36, nor the cumulative top-level sum's 22443"
   assert_contains "$log" "LOOP_STATUS: DONE" \
     "status still derives from the sidecar's .result field, unaffected by usage"
 }
 
-# When the sidecar has no total_tokens but does have input_tokens/output_tokens,
-# wc_agent claude tokens falls back to their sum rather than reading UNKNOWN.
-tc_tokens_claude_sums_input_and_output_when_no_total() {
+# When usage.iterations is entirely absent, wc_agent claude tokens falls back
+# to the same four-field sum computed over the cumulative top-level .usage.
+tc_tokens_claude_top_level_sum_when_iterations_absent() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
   printf '1\n' | wc_stub_stdout gh
-  jq -n '{type:"result", subtype:"success", is_error:false, result:"LOOP_STATUS: DONE", usage:{input_tokens:100, output_tokens:23}}' \
+  jq -n '{type:"result", subtype:"success", is_error:false, result:"LOOP_STATUS: DONE",
+          usage:{input_tokens:2, cache_creation_input_tokens:7453, cache_read_input_tokens:14948, output_tokens:4}}' \
     | wc_stub_stdout sbx
   run_loop implement >/dev/null 2>&1
   log="$(cat "$(phase_log implement)")"
-  assert_contains "$log" "LOOP_TOKENS: 123" \
-    "falls back to input_tokens + output_tokens when total_tokens is absent"
+  assert_contains "$log" "LOOP_TOKENS: 22407" \
+    "falls back to the cumulative top-level four-field sum when usage.iterations is absent"
+}
+
+# Same fallback, but usage.iterations is present and explicitly empty (e.g. a
+# session that made zero API calls) rather than simply missing -- both shapes
+# must degrade the same way.
+tc_tokens_claude_top_level_sum_when_iterations_empty() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  jq -n '{type:"result", subtype:"success", is_error:false, result:"LOOP_STATUS: DONE",
+          usage:{input_tokens:2, cache_creation_input_tokens:7453, cache_read_input_tokens:14948, output_tokens:4, iterations:[]}}' \
+    | wc_stub_stdout sbx
+  run_loop implement >/dev/null 2>&1
+  log="$(cat "$(phase_log implement)")"
+  assert_contains "$log" "LOOP_TOKENS: 22407" \
+    "falls back to the cumulative top-level four-field sum when usage.iterations is an empty array"
+}
+
+# A usage object present but missing some of the four fields entirely (not
+# merely zero -- absent) must still sum to a number via jq's `// 0`
+# defaulting, never silently degrade to UNKNOWN just because the shape is
+# partial.
+tc_tokens_claude_partial_usage_still_degrades_to_a_number() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  jq -n '{type:"result", subtype:"success", is_error:false, result:"LOOP_STATUS: DONE", usage:{output_tokens:9}}' \
+    | wc_stub_stdout sbx
+  run_loop implement >/dev/null 2>&1
+  log="$(cat "$(phase_log implement)")"
+  assert_contains "$log" "LOOP_TOKENS: 9" \
+    "a partially-missing usage object still sums to a number (missing fields default to 0), never UNKNOWN"
 }
 
 # The documented common case: a sidecar with no usage field at all (a
@@ -1323,11 +1367,7 @@ prime_relabel_check() {
   wc_set_config REPO_URL "$url"
   printf '%s\n' "$2" | wc_stub_stdout_sub gh issue
   printf '%s\n' "$3" | wc_stub_stdout_sub gh api
-  if [ "$1" = "implement" ]; then
-    wc_claude_json "$4" | wc_stub_stdout sbx
-  else
-    printf '%s' "$4" | wc_stub_stdout sbx
-  fi
+  wc_script_agent_stdout "$1" "$4"
 }
 
 # Regression (issue #27): the #20 fix relies entirely on prompt prose ("relabel
