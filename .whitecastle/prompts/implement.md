@@ -123,7 +123,12 @@ guess past missing context, and never open a PR you are not confident in.
      PR and no comment pointing at it. Probe for that second crash window
      before assuming a fresh start:
      `git ls-remote origin "refs/heads/${BRANCH_PREFIX}/<n>-*"`.
-     - **A branch matches**: adopt it the same way as **Found one** —
+     - **More than one branch matches**: do not guess which is right — hand
+       the issue off exactly as above: relabel `${LABEL_PREFIX}:implement` →
+       `${LABEL_PREFIX}:blocked` and comment the reason, beginning it with the
+       `${LABEL_PREFIX}-STUCK:` marker, then end with
+       `LOOP_STATUS: BLOCKED — <reason>`.
+     - **Exactly one branch matches**: adopt it the same way as **Found one** —
        `git switch <branch>` (creating a local branch tracking
        `origin/<branch>` if you do not already have one) — then verify its
        state before trusting it: read what it actually contains
