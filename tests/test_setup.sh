@@ -374,6 +374,19 @@ tc_setup_source_gh_checklist_no_longer_promises_choices() {
     "checklist instead says gh prints the device code directly"
 }
 
+# Static source-level guard, same technique as the checklist test above: the
+# two sbx_gh_authenticated tests prove the standalone function's own true/false
+# behaviour, but neither one proves login_and_verify actually gates the `gh
+# auth login` device flow on it — if the `if sbx_gh_authenticated` guard were
+# removed while the function stayed defined (now-dead code), both would still
+# pass. Assert on the wizard SOURCE instead of a live run.
+tc_setup_source_login_and_verify_guards_gh_auth_login() {
+  setup="$(wc_install_payload)"
+  src="$(cat "$setup")"
+  assert_contains "$src" "if sbx_gh_authenticated" \
+    "login_and_verify probes gh auth before running the device flow"
+}
+
 # --- CI-presence probe: warn-only, never blocks (verification rests on CI) ----
 
 # The loop's verification now rests on the target repo's own GitHub CI (the
