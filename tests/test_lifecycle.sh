@@ -267,7 +267,10 @@ tc_nonempty_queue_prepares_fresh_clone() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
   printf '1\n' | wc_stub_stdout gh          # non-empty queue
-  printf 'LOOP_STATUS: DONE\n' | wc_stub_stdout sbx # agent transcript
+  # This phase's default agent is claude: its real argv always passes
+  # --output-format json (issue #67), so the scripted `sbx exec` stdout must be
+  # a claude JSON sidecar, not the plain transcript text directly.
+  wc_claude_json 'LOOP_STATUS: DONE' | wc_stub_stdout sbx
 
   run_loop implement >/dev/null 2>&1
 
@@ -297,12 +300,14 @@ tc_nonempty_queue_prepares_fresh_clone() {
 # echoes the prompt into its transcript (docs/cli-shapes.md) — this plain,
 # echo-free transcript is exactly the case that must keep working unchanged
 # after #62's fix (see the codex-echo cases in test_invocation.sh, which cover
-# the CLI that DOES echo the prompt).
+# the CLI that DOES echo the prompt). Wrapped as a claude JSON sidecar (issue
+# #67): the agent still produced a complete, valid JSON document (a genuine
+# reply with no verdict) before its process separately exited non-zero.
 tc_verdictless_nonzero_exit_yields_retry() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
   printf '1\n' | wc_stub_stdout gh
-  printf 'the agent choked on a 529 mid-run, no verdict written\n' \
+  wc_claude_json 'the agent choked on a 529 mid-run, no verdict written' \
     | wc_stub_stdout_sub sbx exec
   wc_stub_exit_sub sbx exec 1
 
@@ -319,6 +324,32 @@ tc_verdictless_nonzero_exit_yields_retry() {
     "claude never echoes the prompt -- must not warn about a missing anchor"
 }
 
+# The MORE REALISTIC claude crash shape (issue #67): --output-format json
+# buffers the entire reply until the run completes, so a genuine mid-run kill
+# (the exact HTTP-529-during-a-tick scenario LOOP_STATUS/RETRY exists for,
+# CONTEXT.md) leaves NO valid JSON on stdout at all -- not a well-formed
+# document with an empty verdict, as the case above (still a legitimate shape:
+# an agent that completed cleanly but wrote no verdict) exercises. jq's parse
+# failure must still degrade to RETRY here, exactly like the no-verdict case,
+# because the derived transcript ends up empty either way and the agent's own
+# exit code is the only remaining signal.
+tc_claude_truncated_json_nonzero_exit_yields_retry() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  printf '{"type":"result","result":"partial reply, then the sandbox was kil' \
+    | wc_stub_stdout_sub sbx exec
+  wc_stub_exit_sub sbx exec 137
+
+  run_loop implement >/dev/null 2>&1
+
+  log="$(phase_log implement)"
+  assert_contains "$(tail -n 1 "$log")" "LOOP_STATUS: RETRY" \
+    "truncated JSON from a mid-run kill degrades to an empty transcript -> RETRY at non-zero exit"
+  assert_one_loop_status "$log"
+  assert_contains "$(cat "$log")" "jq failed to derive a transcript" "the parse failure is logged for the operator"
+}
+
 # An EXPLICIT LOOP_STATUS: BLOCKED line the agent wrote itself still yields
 # BLOCKED even when the agent process also exited non-zero — the agent's own
 # verdict always wins over the exit-code inference, which only ever fires when
@@ -327,7 +358,7 @@ tc_explicit_blocked_with_nonzero_exit_stays_blocked() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
   printf '1\n' | wc_stub_stdout gh
-  printf 'LOOP_STATUS: BLOCKED — needs a human\n' | wc_stub_stdout_sub sbx exec
+  wc_claude_json 'LOOP_STATUS: BLOCKED — needs a human' | wc_stub_stdout_sub sbx exec
   wc_stub_exit_sub sbx exec 1
 
   run_loop implement >/dev/null 2>&1
@@ -471,7 +502,7 @@ tc_base_clone_matching_origin_proceeds() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
   printf '1\n' | wc_stub_stdout gh
-  printf 'LOOP_STATUS: DONE\n' | wc_stub_stdout sbx
+  wc_claude_json 'LOOP_STATUS: DONE' | wc_stub_stdout sbx   # claude JSON sidecar (issue #67)
 
   mkdir -p "$HOME/loops"
   git clone -q "$url" "$HOME/loops/testrepo-base"   # origin already matches
@@ -512,7 +543,7 @@ tc_tick_clone_is_current_not_frozen_at_base_creation() {
   head_sha="$(git -C "$work" rev-parse HEAD)"
 
   printf '1\n' | wc_stub_stdout gh
-  printf 'LOOP_STATUS: DONE\n' | wc_stub_stdout sbx
+  wc_claude_json 'LOOP_STATUS: DONE' | wc_stub_stdout sbx   # claude JSON sidecar (issue #67)
 
   run_loop implement >/dev/null 2>&1
 
@@ -548,7 +579,7 @@ tc_missing_remote_branch_degrades_to_base_state() {
   git config --global fetch.prune true
 
   printf '1\n' | wc_stub_stdout gh
-  printf 'LOOP_STATUS: DONE\n' | wc_stub_stdout sbx
+  wc_claude_json 'LOOP_STATUS: DONE' | wc_stub_stdout sbx   # claude JSON sidecar (issue #67)
 
   run_loop implement >/dev/null 2>&1
 

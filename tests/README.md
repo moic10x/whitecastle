@@ -27,7 +27,10 @@ Exits non-zero if either gate fails.
 - `$HOME` → temp dir (tick paths, quarantine, logs land here)
 - `$TMPDIR` → temp dir (locks land here)
 - `PATH` → `tests/stubs/` prepended, so `sbx`/`gh`/`launchctl`/`claude`/
-  `codex` resolve to **journaling stubs** — **git is deliberately not stubbed**
+  `codex` resolve to **journaling stubs** — **git and `jq` are deliberately not
+  stubbed** (`loop.sh` runs real `jq` against the real JSON test fixtures
+  `wc_claude_json` builds — see below — to derive the claude phase's
+  transcript, issue #67)
 - `$WC_CONFIG` → a test config; `$WC_JOURNAL` / `$WC_STUB_CTL` → the stub journal
   and per-case scripted responses
 
@@ -53,6 +56,27 @@ arg) and win over the tool-wide response — so e.g. `sbx create` can fail while
 printf 'no space\n' | wc_stub_stdout_sub sbx create   # stdout for `sbx create` only
 wc_stub_exit_sub sbx create 1                          # `sbx create` fails; other verbs exit 0
 ```
+
+## claude JSON sidecar fixtures (issue #67)
+
+The claude phase's real invocation captures a JSON document (`--output-format
+json`) to a sidecar and derives its plain-text transcript from the sidecar's
+`.result` field via `jq`. Since the engine's `sbx exec` dispatch is what a test
+scripts (`wc_stub_stdout sbx`), a claude-phase transcript fixture must be
+shaped like that JSON document, not plain text. `wc_claude_json <result-text>
+[total-tokens]` builds it (via real `jq -n`, so embedded newlines/quotes
+round-trip safely):
+
+```sh
+wc_claude_json 'LOOP_STATUS: DONE' | wc_stub_stdout sbx   # no usage field -> LOOP_TOKENS: UNKNOWN
+wc_claude_json 'LOOP_STATUS: DONE' 8321 | wc_stub_stdout sbx   # usage.total_tokens: 8321
+```
+
+`prime_dispatch`/`prime_relabel_check` (`test_invocation.sh`) and the
+implement-phase cases in `test_lifecycle.sh` already route their transcript
+text through this helper whenever the phase is `implement` (claude); the
+review phase (codex) keeps scripting plain text directly, since the codex
+capture path is unchanged (issue #67 leaves it byte-for-byte untouched).
 
 ## Installing the payload into a throwaway target
 

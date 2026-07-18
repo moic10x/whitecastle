@@ -20,6 +20,7 @@ is only observable from a live run it is called out explicitly below.
 | `codex` | `codex-cli 0.142.4` | argv + text-mode token-reporting shapes observed live during the pong-game E2E QA run (2026-07-15, issue #21); version read-only |
 | `codex` | `codex-cli 0.144.x` (host), `0.144.5` (sandbox) | 0.144.x seen on the exit-gesture verification host (read-only, no live session); 0.144.5 reached *inside* the loop sandbox during QA run #4 (2026-07-17, issue #53) via an upgrade — a live mutation, not a read-only probe. Argv/token shapes NOT re-verified on 0.144.x — see the note below |
 | `claude` | `2.1.209 (Claude Code)` | `claude --version` (read-only) |
+| `claude` | `2.1.214 (Claude Code)` | `claude --help` re-checked for issue #67 (read-only): confirmed `--output-format json` exists and is described as "single result". The `.result`/`.usage` JSON field names were NOT re-verified live — see the claude token-reporting section below |
 | `sbx` | `sbx version v0.35.0` | `sbx version` (read-only) |
 
 The column header dropped its blanket "(read-only)" qualifier because one row
@@ -356,44 +357,89 @@ claude [options] [command] [prompt]
   as the positional (the boolean `-p` takes no value).
 - `--dangerously-skip-permissions` — boolean, "Bypass all permission checks".
 - `--model <model>` — pins the session model (alias like `opus` or a full name).
-- `--output-format <format>` — `text` (default), `json`, or `stream-json`; only
-  applies with `--print`.
+- `--output-format <format>` — `text` (default), `json` ("single result"), or
+  `stream-json`; only applies with `--print`. Confirmed read-only against a
+  local `claude --help` (2.1.214): `json` is described exactly as "single
+  result", consistent with stdout becoming one JSON document rather than a
+  stream. The `.result`/`.usage` field names below are NOT independently
+  re-verified against a live `--output-format json` run in this pass (a live
+  run spends tokens and is out of bounds for read-only verification, per the
+  header); they are carried forward from issue #67's own investigation.
+  Re-verify field names on the next pass that has budget for a live run.
 
 Engine argv (`wc_agent claude argv`, everything after `sbx exec <sbx> claude`):
 
 ```
--p "<prompt>" --dangerously-skip-permissions [--model "<model>"]
+-p "<prompt>" --dangerously-skip-permissions --output-format json [--model "<model>"]
 ```
 
 The `--model` flag is appended only when a per-phase model pin is set. Options
 around the positional prompt are unambiguous because `-p` is boolean.
 
-### claude token reporting — **UNKNOWN by design**
+### claude token reporting — JSON sidecar with a derived transcript (issue #67)
 
-In the default `text` output format **claude emits no usage line at all** —
-token counts are only reported when `--output-format json` (or `stream-json`) is
-used, as `usage.input_tokens` / `usage.total_tokens` JSON fields. The engine
-runs claude in plain `-p` text mode, so **the claude (implement) phase never has
-a parseable token figure and its `LOOP_TOKENS` is `UNKNOWN` by design** — this
-is expected, not a failure, and never affects tick status or exit code.
+**Fixed (issue #67, follow-up to #64):** issue #64 found `wc_agent claude
+tokens` grepping the transcript for JSON `input_tokens`/`total_tokens` fields
+that could never appear, because the real `argv` never passed
+`--output-format json` — dead code, papering over a structural gap where every
+claude tick logged `LOOP_TOKENS: UNKNOWN` (pong-game QA run 5). #64's fix made
+the `tokens` op an honest no-op rather than pretend to parse a shape the
+invocation could never produce. This issue is the real fix: the engine now
+passes `--output-format json` (above) and gets a real, parseable usage figure.
 
-**Fixed (issue #64):** `wc_agent claude tokens` used to grep the transcript for
-those same JSON `input_tokens`/`total_tokens` fields "in case the invocation
-ever changes" — but the real `argv` above never passes `--output-format json`,
-so that shape can never appear in a real claude transcript and the grep was
-dead code, silently papering over a structural gap: every claude tick has
-always logged `LOOP_TOKENS: UNKNOWN` (evidence: pong-game QA run 5, issue #64).
-The `tokens` op is now a documented no-op instead — it prints nothing and the
-caller yields `UNKNOWN` — so the code no longer pretends to parse a shape its
-own invocation cannot produce.
+The gap #64 stopped short of closing: in the default `text` format claude
+emits no usage line at all, and `--output-format json` carries usage ONLY by
+making the *entire* stdout one JSON document — there is no flag that emits
+usage alongside a plain-text transcript. But that same transcript is also what
+`extract_status` (`loop.sh`) parses for its plain `LOOP_STATUS:` line (including
+the `#62` prompt-echo anchor logic) and what the operator reads by hand — a
+JSON-mode transcript would break both if used as-is.
 
-Passing `--output-format json` (or `stream-json`) WOULD carry real usage, but
-that same transcript is also what `extract_status` (`loop.sh`) parses for its
-plain `LOOP_STATUS:` line and what the operator reads by hand end to end — a
-JSON-mode transcript would break both, so that trade is deliberately not made
-here. If a future change ever does switch claude's argv to a JSON output
-format, `wc_agent claude tokens` must be revisited together with
-`extract_status` and this doc.
+**The resolution — JSON sidecar, derived transcript:** `run_phase` (`loop.sh`)
+captures claude's raw JSON stdout to a sidecar file (`<stamp>-<phase>.claude.json`,
+next to the log and the transcript) instead of the transcript path, then
+derives the human-readable transcript from the sidecar's own `.result` field
+via `jq -r` — so `extract_status` and the operator keep reading exactly the
+plain text they always have, and `wc_agent claude tokens` reads usage from the
+sidecar directly instead of the transcript:
+
+```
+sbx exec "$sandbox_name" "$agent" "${agent_argv[@]}" >"$sidecar" 2>>"$log"
+jq -r '.result // empty' "$sidecar" >"$transcript"
+```
+
+`wc_agent claude tokens` prefers a combined `usage.total_tokens` field when
+present; otherwise it sums `usage.input_tokens` + `usage.output_tokens` (cache
+read/creation tokens are deliberately left out of the sum — not documented as
+part of "total tokens", and folding them in would silently inflate the figure
+past what a human comparing it to the API dashboard would expect). A missing
+sidecar, invalid JSON, or an absent `usage` block all print nothing, so the
+caller (`extract_tokens` in `loop.sh`) yields `UNKNOWN` — the same best-effort,
+never-fails-the-tick contract every other agent's token extraction has.
+
+**New host dependency:** `jq`, run on the **host** against the captured
+sidecar file (never inside the sandbox) — added to the wizard's `check_prereqs`
+and the README's Requirements list. `run_phase` also gates on `jq` being on
+PATH before ever dispatching a claude tick (checked up front, like the
+existing `envsubst` gate for prompt rendering), rather than discovering the
+gap only after spending a live sandbox run.
+
+**Known trade-off, accepted:** `--output-format json` buffers claude's entire
+reply until the run ends before any of it reaches stdout, so — unlike codex's
+plain-text transcript, which can be tailed live mid-tick — the derived claude
+transcript only appears once the tick finishes. Weighed against a structurally
+honest `LOOP_TOKENS` figure, this issue's resolution accepts that trade.
+
+The alternative that avoids the new `jq` dependency — a disciplined `grep` of
+the JSON sidecar's `usage` fields, the way `wc_agent codex tokens` greps its
+own text summary — was considered and rejected: it would carry exactly the
+fragility of the pre-#64 dead grep (a regex over JSON has no notion of nesting
+or escaping, so it can misfire on a `usage`-shaped substring anywhere in the
+document, including inside `.result` if the agent's own reply happens to
+mention token counts). `jq` parses the structure instead of pattern-matching
+it, at the cost of one new host dependency (`gh --jq` already ships its own
+filter engine and needs no external `jq` binary, so this is a genuinely new
+requirement, not a restatement of an existing one).
 
 ## `codex` — review phase (headless)
 

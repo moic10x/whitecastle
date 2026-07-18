@@ -4,8 +4,9 @@
 #
 # The design ratifies exactly one testing seam: run payload scripts as black-box
 # subprocesses in an environment where every external system is either real-and-
-# harmless (git, against local file:// fixtures) or a journaling stub (sbx, gh,
-# launchctl, agent CLIs). Tests assert only externally observable
+# harmless (git, against local file:// fixtures; jq, run against test-built JSON
+# fixtures — issue #67) or a journaling stub (sbx, gh, launchctl, agent CLIs).
+# Tests assert only externally observable
 # behaviour — issued commands, files left behind, the log tail — never internals.
 #
 # Per test, wc_setup_env builds a throwaway world:
@@ -135,6 +136,26 @@ wc_install_payload() {
   mkdir -p "$target"
   cp -R "$WC_REPO_ROOT/.whitecastle" "$target/.whitecastle"
   printf '%s' "$target/.whitecastle/setup.sh"
+}
+
+# --- claude JSON sidecar fixtures (issue #67) ---------------------------------
+
+# wc_claude_json <result-text> [total-tokens]  — builds a claude
+# `--output-format json` sidecar payload for tests: <result-text> becomes the
+# `.result` field (exactly what the derived transcript will read once loop.sh
+# runs it through `jq -r '.result'`), with an optional numeric
+# `.usage.total_tokens` field when a second argument is given (omitted
+# entirely otherwise, matching a real sidecar that carries no usage at all).
+# Built with `jq -n` (not hand-assembled) so embedded newlines/quotes in
+# <result-text> round-trip safely as valid JSON.
+wc_claude_json() {
+  if [ $# -ge 2 ]; then
+    jq -n --arg result "$1" --argjson tokens "$2" \
+      '{type:"result", subtype:"success", is_error:false, result:$result, usage:{total_tokens:$tokens}}'
+  else
+    jq -n --arg result "$1" \
+      '{type:"result", subtype:"success", is_error:false, result:$result}'
+  fi
 }
 
 # --- git fixtures: real git, local file:// remotes ---------------------------

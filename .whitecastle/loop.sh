@@ -27,11 +27,19 @@
 #      restricted envsubst (only declared config vars expand; literal `$VAR`
 #      prose survives), then run the configured agent CLI (claude or codex),
 #      re-attached to the phase's named sandbox, prompt passed headless. A model
-#      flag is added only when a per-phase pin is set.
+#      flag is added only when a per-phase pin is set. codex's raw stdout IS the
+#      transcript, unchanged from before. claude (issue #67) is invoked with
+#      --output-format json, so its raw stdout is captured to a JSON sidecar
+#      instead, and the human-readable transcript is DERIVED from the sidecar's
+#      `.result` field via jq — so step 5 below and the operator keep reading
+#      exactly the plain text they always have, for both agents alike.
 #   5. after the agent exits, read the tick outcome (DONE|CLEAN|IDLE|BLOCKED|RETRY)
 #      from the agent transcript tail and record its final context-window token
 #      count (best-effort, per-CLI) as a greppable `LOOP_TOKENS:` line; an
 #      unparseable/absent count is `UNKNOWN` and never affects status or exit.
+#      Token extraction reads the codex transcript but the claude JSON sidecar
+#      (issue #67) — the one file each agent's own `wc_agent … tokens` op
+#      actually knows how to parse.
 #      The RETRY outcome (issue #54) — a verdict-less transcript from an agent
 #      that also exited non-zero — is defined canonically under LOOP_STATUS in
 #      CONTEXT.md and inferred in extract_status below. "Verdict-less" is judged
@@ -230,11 +238,14 @@ extract_status() {
 }
 
 # Best-effort, strictly per-agent-CLI extraction of the agent's final token count
-# from the transcript, via the one per-agent table (wc_agent). Extraction never
-# fails the tick: an absent or unparseable count — including for an agent the
-# table does not know — yields UNKNOWN. There is no generic any-CLI grep: only a
-# pattern owned by the configured CLI is trusted, so transcript prose that merely
-# mentions "tokens" can never be mistaken for a usage figure.
+# from $et_file, via the one per-agent table (wc_agent). $et_file is whichever
+# file that agent's own `tokens` op actually reads — the plain-text transcript
+# for codex, but the raw JSON sidecar for claude (issue #67; run_phase below
+# picks the right one per agent). Extraction never fails the tick: an absent or
+# unparseable count — including for an agent the table does not know — yields
+# UNKNOWN. There is no generic any-CLI grep: only a pattern owned by the
+# configured CLI is trusted, so transcript prose that merely mentions "tokens"
+# can never be mistaken for a usage figure.
 extract_tokens() {
   et_agent="$1"
   et_file="$2"
@@ -450,6 +461,18 @@ run_phase() {
   agent="$(agent_for "$phase")"
   model="$(model_for "$phase")"
 
+  # claude's transcript is DERIVED from a JSON sidecar via jq (issue #67,
+  # below) — a real prerequisite, not a best-effort one like token extraction,
+  # since a missing jq would otherwise silently degrade to an empty transcript
+  # and misread as BLOCKED/RETRY. Checked here, before any sandbox work is
+  # spent, so a missing jq BLOCKs loudly up front instead of wasting a live
+  # agent run. codex never touches jq, so this check is scoped to claude only
+  # and the codex dispatch path below is completely unaffected.
+  if [ "$agent" = "claude" ] && ! command -v jq >/dev/null 2>&1; then
+    log_status BLOCKED "jq not found — required to derive the claude transcript from its JSON sidecar (issue #67); install jq (see README.md / docs/cli-shapes.md)"
+    return 0
+  fi
+
   # Build the argv passed to the agent CLI (everything after sbx's `--`) via the
   # one per-agent table in the lib, which sets WC_AGENT_ARGV. The sandbox already
   # knows which agent it runs (baked in at create), so re-attach by name; a model
@@ -490,24 +513,59 @@ run_phase() {
   # non-interactive primitive — it starts a stopped sandbox, passes argv verbatim,
   # and captures stdout cleanly. Unlike `run`, `exec` does not read the sandbox's
   # baked agent, so the agent binary ($agent, claude or codex) is named explicitly
-  # as the first positional. The transcript is captured to a sidecar (never folded
-  # into the log) so the agent's own LOOP_STATUS lines cannot be confused with the
+  # as the first positional. Output is captured to a sidecar (never folded into
+  # the log) so the agent's own LOOP_STATUS lines cannot be confused with the
   # engine's single terminal one. The agent's exit code is recorded but never
   # decides the tick: the outcome comes from the transcript tail.
+  #
+  # codex's raw stdout IS the plain-text transcript, exactly as before this
+  # branch existed — this path is byte-for-byte unchanged (issue #67).
+  #
+  # claude (issue #67, follow-up to #64) is invoked with --output-format json
+  # (`wc_agent claude argv` above), so its raw stdout is a single JSON document,
+  # not plain text: it is captured to a JSON SIDECAR ($sidecar, never the
+  # transcript path) and the human-readable transcript is then DERIVED from the
+  # sidecar's `.result` field via jq, run on the HOST against the captured file
+  # (jq needs no sandbox access). extract_status below and the operator reading
+  # the transcript by hand therefore see exactly the plain text they always
+  # have; `wc_agent claude tokens` is the only thing that reads $sidecar
+  # directly. stderr goes to the tick log rather than the sidecar (unlike
+  # codex's combined capture) so a diagnostic on stderr can never corrupt the
+  # JSON jq is about to parse.
   transcript="${log%.log}.transcript"
-  echo "running $agent in sandbox $sandbox_name (transcript: $transcript)" >>"$log"
-  set +e
-  sbx exec "$sandbox_name" "$agent" "${agent_argv[@]}" >"$transcript" 2>&1
-  agent_rc=$?
-  set -e
+  if [ "$agent" = "claude" ]; then
+    sidecar="${log%.log}.claude.json"
+    echo "running $agent in sandbox $sandbox_name (sidecar: $sidecar, transcript: $transcript)" >>"$log"
+    set +e
+    sbx exec "$sandbox_name" "$agent" "${agent_argv[@]}" >"$sidecar" 2>>"$log"
+    agent_rc=$?
+    set -e
+    if ! jq -r '.result // empty' "$sidecar" >"$transcript" 2>>"$log"; then
+      echo "jq failed to derive a transcript from $sidecar (missing/invalid JSON) — transcript left empty" >>"$log"
+      : >"$transcript"
+    fi
+  else
+    echo "running $agent in sandbox $sandbox_name (transcript: $transcript)" >>"$log"
+    set +e
+    sbx exec "$sandbox_name" "$agent" "${agent_argv[@]}" >"$transcript" 2>&1
+    agent_rc=$?
+    set -e
+  fi
   echo "agent ($agent) exited $agent_rc" >>"$log"
 
   # --- outcome + token cost -------------------------------------------------
   # $prompt (rendered above) is passed through so extract_status can skip past
   # a codex-style echoed copy of it rather than reading the echo's own
-  # LOOP_STATUS examples as the verdict (issue #62).
+  # LOOP_STATUS examples as the verdict (issue #62). extract_status always
+  # reads the plain-text $transcript (derived for claude, raw for codex) —
+  # only token extraction differs per agent below (issue #67): claude's usage
+  # figures live in $sidecar, never in the derived transcript text.
   status="$(extract_status "$transcript" "$agent_rc" "$prompt")"
-  tokens="$(extract_tokens "$agent" "$transcript")"
+  if [ "$agent" = "claude" ]; then
+    tokens="$(extract_tokens "$agent" "$sidecar")"
+  else
+    tokens="$(extract_tokens "$agent" "$transcript")"
+  fi
   echo "LOOP_TOKENS: $tokens" >>"$log"
 
   status_detail="$phase via $agent (agent exit $agent_rc)"

@@ -7,8 +7,9 @@
 #
 #   1. Prerequisites, checked BEFORE any state is created: the sbx daemon ready
 #      (Docker Sandboxes' own daemon — Docker Desktop is NOT required), gh
-#      authenticated on the host, git, envsubst. Any failure stops the wizard up
-#      front, having changed nothing.
+#      authenticated on the host, git, envsubst, jq (issue #67 — derives the
+#      claude phase's transcript from its JSON sidecar). Any failure stops the
+#      wizard up front, having changed nothing.
 #   2. Config: if `.whitecastle/config` is missing it is created from
 #      config.example, then the required values (repo URL, label/branch prefixes,
 #      per-phase agents) are collected and validated.
@@ -271,6 +272,17 @@ check_prereqs() {
     wc_ok "  " "envsubst present"
   else
     wc_bad "  " "envsubst not found (macOS: brew install gettext)"
+    ok=0
+  fi
+  # jq (issue #67): the engine derives the claude phase's human-readable
+  # transcript from its --output-format json sidecar via jq, run on the host
+  # against the captured file — required whenever either phase runs claude,
+  # but checked unconditionally here (same as envsubst/git above) since an
+  # agent choice can change post-install without a wizard re-run.
+  if have jq; then
+    wc_ok "  " "jq present"
+  else
+    wc_bad "  " "jq not found (macOS: brew install jq)"
     ok=0
   fi
   [ "$ok" -eq 1 ]

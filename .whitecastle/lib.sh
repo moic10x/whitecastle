@@ -245,7 +245,10 @@ ensure_base_clone() {
 # this table, whenever a CLI changes — the shapes are verified, never guessed.
 #
 #   wc_agent <agent> argv    <prompt> <model>  -> sets array WC_AGENT_ARGV
-#   wc_agent <agent> tokens  <transcript>      -> prints the token count (or nothing)
+#   wc_agent <agent> tokens  <file>             -> prints the token count (or nothing)
+#     <file> is agent-specific: the plain-text transcript for codex, but the
+#     raw JSON sidecar for claude (issue #67) — loop.sh's run_phase passes
+#     whichever one the agent's own `tokens` op actually reads.
 #   wc_agent <agent> credfile                  -> prints the in-container cred path
 #   wc_agent <agent> exit_gesture              -> prints the interactive-TUI exit command
 #
@@ -258,25 +261,40 @@ wc_agent() {
     claude)
       case "$wc_ag_op" in
         argv)
-          # claude: headless prompt via -p; a model pin adds --model.
-          WC_AGENT_ARGV=(-p "$1" --dangerously-skip-permissions)
+          # claude: headless prompt via -p; --output-format json (issue #67)
+          # makes stdout a single JSON document (fields alongside a `.result`
+          # reply and a `.usage` block) instead of plain text -- the only shape
+          # that carries real token usage (docs/cli-shapes.md). loop.sh
+          # captures that JSON to a sidecar and DERIVES the plain-text
+          # transcript from `.result` via jq, so extract_status and the
+          # operator still read exactly the plain text they always have; only
+          # this table's `tokens` op below reads the JSON directly. A model
+          # pin adds --model.
+          WC_AGENT_ARGV=(-p "$1" --dangerously-skip-permissions --output-format json)
           if [ -n "$2" ]; then WC_AGENT_ARGV+=(--model "$2"); fi
           ;;
         tokens)
-          # No-op by design (issue #64). Usage is only ever a JSON
-          # input_tokens/total_tokens field, and only with --output-format
-          # json/stream-json (docs/cli-shapes.md) -- but `argv` above never
-          # passes that flag, so a real claude transcript is ALWAYS plain
-          # text and NEVER carries that shape. A grep for it here would be
-          # dead code that can never match the transcript this table's own
-          # `argv` op produces, so there is nothing to extract: this prints
-          # nothing and the caller (extract_tokens in loop.sh) yields
-          # UNKNOWN, honestly, on every claude tick.
-          #
-          # Passing --output-format json WOULD carry usage, but the same
-          # transcript is also what extract_status parses for its plain
-          # LOOP_STATUS: line and what the operator reads by hand -- a JSON
-          # transcript would break both, so that trade is not made here.
+          # Fixed (issue #67, follow-up to #64): `argv` above now always passes
+          # --output-format json, so every claude tick's raw stdout IS the JSON
+          # shape this reads -- no longer dead code. $1 here is the JSON
+          # SIDECAR file loop.sh captured that raw stdout to, NOT the derived
+          # plain-text transcript (which has no usage field at all, only the
+          # agent's reply text). Prefer a combined usage.total_tokens field
+          # when present; otherwise sum usage.input_tokens + usage.output_tokens
+          # (cache read/creation tokens are deliberately left out of the sum --
+          # not documented as part of "total tokens", and folding them in would
+          # silently inflate the figure past what a human comparing it to the
+          # API dashboard would expect). A missing/unparseable sidecar or an
+          # absent usage block prints nothing, so the caller (extract_tokens in
+          # loop.sh) yields UNKNOWN -- same best-effort, never-fails-the-tick
+          # contract as codex's grep below.
+          jq -r '
+            if (.usage == null) then empty
+            elif (.usage.total_tokens != null) then .usage.total_tokens
+            elif (.usage.input_tokens != null or .usage.output_tokens != null)
+              then ((.usage.input_tokens // 0) + (.usage.output_tokens // 0))
+            else empty end
+          ' "$1" 2>/dev/null
           ;;
         credfile)
           # shellcheck disable=SC2016  # $HOME is literal: expanded in-container, not on host
