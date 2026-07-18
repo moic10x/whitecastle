@@ -328,6 +328,52 @@ tc_wizard_creates_three_afk_labels() {
   assert_contains "$j" "gh label create AFK:blocked"
 }
 
+# --- gh auth probe: skip the device flow when already authenticated (#63) ----
+#
+# login_and_verify's `gh auth login` call sits inside `if is_interactive`, which
+# the hermetic harness can never enter (no tty, and WC_ASSUME_YES is always set
+# — see the config round-trip section below for the same constraint on
+# collect_config). So, exactly like preserve_config_value/write_config (issue
+# #52), the probe/skip decision the fix adds is pulled into its own function
+# (sbx_gh_authenticated) and tested directly by sourcing the installed setup.sh
+# and calling it — no live interactive login required.
+
+tc_sbx_gh_authenticated_true_when_already_authed() {
+  setup="$(wc_install_payload)"
+  source_installed_setup "$setup"
+  # Tool-wide stub default is exit 0: "sbx exec <name> gh auth status" reports
+  # authenticated.
+  if ! sbx_gh_authenticated "some-sandbox"; then
+    wc_fail "sbx_gh_authenticated must be true when gh auth status already succeeds"
+  fi
+  assert_contains "$(wc_journal)" "sbx exec some-sandbox gh auth status" \
+    "probes via sbx exec gh auth status"
+}
+
+tc_sbx_gh_authenticated_false_when_not_authed() {
+  setup="$(wc_install_payload)"
+  wc_stub_exit_sub sbx exec 1
+  source_installed_setup "$setup"
+  if sbx_gh_authenticated "some-sandbox"; then
+    wc_fail "sbx_gh_authenticated must be false when gh auth status fails"
+  fi
+}
+
+# Static source-level guard, same technique as tc_setup_source_never_claims_a_
+# shell_opens above: the corrected checklist line only prints inside
+# is_interactive(), which no black-box run of this suite can ever enter, so
+# assert on the wizard SOURCE instead of a live run. The old wording promised
+# choices ("choose GitHub.com -> device flow") that `sbx exec` (no tty) never
+# actually offers — gh prints the device code straight away.
+tc_setup_source_gh_checklist_no_longer_promises_choices() {
+  setup="$(wc_install_payload)"
+  src="$(cat "$setup")"
+  assert_not_contains "$src" "choose GitHub.com -> device flow" \
+    "checklist no longer claims gh prompts for GitHub.com/device-flow choices"
+  assert_contains "$src" "prints a device code directly" \
+    "checklist instead says gh prints the device code directly"
+}
+
 # --- CI-presence probe: warn-only, never blocks (verification rests on CI) ----
 
 # The loop's verification now rests on the target repo's own GitHub CI (the
