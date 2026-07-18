@@ -998,11 +998,37 @@ tc_tokens_codex_next_line_comma() {
   assert_not_contains "$log" "LOOP_TOKENS: UNKNOWN" "the new codex shape must not read as UNKNOWN"
 }
 
-# claude reports usage as JSON fields -> extracted.
-tc_tokens_claude_scripted() {
+# Regression (issue #64): claude's real argv (see tc_implement_invokes_claude_headless)
+# never passes --output-format json, so no real claude transcript is ever
+# JSON-shaped -- the old grep for input_tokens/total_tokens JSON fields was
+# dead code, unreachable from claude's own invocation, and every real claude
+# tick logged LOOP_TOKENS: UNKNOWN despite it. `wc_agent claude tokens` is now
+# a documented no-op. Prove it stays that way even when a scripted transcript
+# HAPPENS to look like an --output-format json result (e.g. from a stray
+# --output-format json usage line elsewhere) -- it must still read UNKNOWN,
+# never scrape the figure.
+tc_tokens_claude_json_shaped_transcript_still_unknown() {
   prime_dispatch implement $'{"type":"result","usage":{"input_tokens":8321}}\nLOOP_STATUS: DONE'
   run_loop implement >/dev/null 2>&1
-  assert_contains "$(cat "$(phase_log implement)")" "LOOP_TOKENS: 8321"
+  log="$(cat "$(phase_log implement)")"
+  assert_contains "$log" "LOOP_TOKENS: UNKNOWN" \
+    "claude token extraction is a documented no-op (issue #64): a JSON-usage-shaped transcript is never parsed"
+  assert_not_contains "$log" "LOOP_TOKENS: 8321" \
+    "the JSON usage figure must never be scraped for claude"
+}
+
+# The documented, common case (issue #64): claude's actual plain-text
+# transcript -- no usage line of any kind, exactly what -p without
+# --output-format produces -- must also read UNKNOWN. Distinct from
+# tc_tokens_missing_is_unknown (unchanged, pre-existing) in intent: this one is
+# the regression test tying the always-UNKNOWN behavior to claude by name.
+tc_tokens_claude_plain_text_transcript_is_unknown() {
+  prime_dispatch implement $'implementing the fix...\nran the tests, all green\nLOOP_STATUS: DONE'
+  run_loop implement >/dev/null 2>&1
+  log="$(cat "$(phase_log implement)")"
+  assert_contains "$log" "LOOP_TOKENS: UNKNOWN" \
+    "claude's real plain-text transcript never carries a parseable token figure"
+  assert_contains "$log" "LOOP_STATUS: DONE" "the unknown token count never disturbs the status"
 }
 
 # Token extraction is strictly per-agent-CLI: prose that merely mentions "tokens"

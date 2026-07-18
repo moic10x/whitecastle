@@ -439,10 +439,23 @@ runs claude in plain `-p` text mode, so **the claude (implement) phase never has
 a parseable token figure and its `LOOP_TOKENS` is `UNKNOWN` by design** — this
 is expected, not a failure, and never affects tick status or exit code.
 
-`wc_agent claude tokens` still greps for the JSON `input_tokens`/`total_tokens`
-fields so that a transcript captured in JSON mode (should the invocation ever
-change) is parsed correctly; against a text-mode transcript it simply finds
-nothing and the caller yields `UNKNOWN`.
+**Fixed (issue #64):** `wc_agent claude tokens` used to grep the transcript for
+those same JSON `input_tokens`/`total_tokens` fields "in case the invocation
+ever changes" — but the real `argv` above never passes `--output-format json`,
+so that shape can never appear in a real claude transcript and the grep was
+dead code, silently papering over a structural gap: every claude tick has
+always logged `LOOP_TOKENS: UNKNOWN` (evidence: pong-game QA run 5, issue #64).
+The `tokens` op is now a documented no-op instead — it prints nothing and the
+caller yields `UNKNOWN` — so the code no longer pretends to parse a shape its
+own invocation cannot produce.
+
+Passing `--output-format json` (or `stream-json`) WOULD carry real usage, but
+that same transcript is also what `extract_status` (`loop.sh`) parses for its
+plain `LOOP_STATUS:` line and what the operator reads by hand end to end — a
+JSON-mode transcript would break both, so that trade is deliberately not made
+here. If a future change ever does switch claude's argv to a JSON output
+format, `wc_agent claude tokens` must be revisited together with
+`extract_status` and this doc.
 
 ## `codex` — review phase (headless)
 

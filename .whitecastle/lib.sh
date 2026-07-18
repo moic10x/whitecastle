@@ -269,10 +269,20 @@ wc_agent() {
           if [ -n "$2" ]; then WC_AGENT_ARGV+=(--model "$2"); fi
           ;;
         tokens)
-          # claude reports usage as JSON fields with --output-format json; plain
-          # text mode has no usage line (-> caller yields UNKNOWN).
-          grep -Eio '"(input_tokens|total_tokens)"[[:space:]]*:[[:space:]]*[0-9]+' \
-            "$1" 2>/dev/null | grep -Eo '[0-9]+' | tail -n 1
+          # No-op by design (issue #64). Usage is only ever a JSON
+          # input_tokens/total_tokens field, and only with --output-format
+          # json/stream-json (docs/cli-shapes.md) -- but `argv` above never
+          # passes that flag, so a real claude transcript is ALWAYS plain
+          # text and NEVER carries that shape. A grep for it here would be
+          # dead code that can never match the transcript this table's own
+          # `argv` op produces, so there is nothing to extract: this prints
+          # nothing and the caller (extract_tokens in loop.sh) yields
+          # UNKNOWN, honestly, on every claude tick.
+          #
+          # Passing --output-format json WOULD carry usage, but the same
+          # transcript is also what extract_status parses for its plain
+          # LOOP_STATUS: line and what the operator reads by hand -- a JSON
+          # transcript would break both, so that trade is not made here.
           ;;
         credfile)
           # shellcheck disable=SC2016  # $HOME is literal: expanded in-container, not on host
