@@ -34,9 +34,13 @@
 #      unparseable/absent count is `UNKNOWN` and never affects status or exit.
 #      The RETRY outcome (issue #54) — a verdict-less transcript from an agent
 #      that also exited non-zero — is defined canonically under LOOP_STATUS in
-#      CONTEXT.md and inferred in extract_status below. Unlike BLOCKED it needs
-#      no human, so a RETRY tick never runs the relabel check below and is never
-#      counted among the label_prefix:blocked issues.
+#      CONTEXT.md and inferred in extract_status below. "Verdict-less" is judged
+#      against the agent's OWN output: a CLI (codex) that echoes the whole
+#      rendered prompt into the transcript first has that echoed copy — and its
+#      literal LOOP_STATUS examples — skipped before the search, so an echoed
+#      example can never masquerade as the verdict (issue #62). Unlike BLOCKED
+#      it needs no human, so a RETRY tick never runs the relabel check below
+#      and is never counted among the label_prefix:blocked issues.
 #      A BLOCKED outcome gets one more check (issue #27): if the presumed
 #      issue still carries the phase label — the prompt's relabel-to-blocked
 #      hand-off did not run — a warning is logged and folded into the tail
@@ -153,11 +157,48 @@ render_prompt() {
 #     cleanly but produced no verdict at all, which does need a human);
 #   - an explicit but unrecognized status word -> BLOCKED regardless of exit
 #     code (conservative: a word we don't understand is not a retryable case).
+#
+# The third argument, $es_prompt, is the exact rendered prompt text the agent
+# was invoked with (run_phase's own $prompt) and is OPTIONAL. It exists because
+# some agent CLIs (codex) echo the ENTIRE rendered prompt into the transcript
+# ahead of their own output, and every prompt's "## End of run" section spells
+# the LOOP_STATUS vocabulary out as literal examples (e.g. `LOOP_STATUS:
+# BLOCKED — <what a human must fix>`). A plain whole-transcript "take the last
+# match" grep can therefore pick up that echoed EXAMPLE as the verdict: on a
+# mid-run kill (agent exit non-zero, no real verdict ever written) the echoed
+# `BLOCKED` example was the last match, so the transcript read as an explicit
+# BLOCKED and the RETRY inference above was never reached — exactly the
+# opposite of what a transient crash should do (issue #62).
+#
+# "Verdict-less" must be judged against the agent's OWN output, not the raw
+# transcript. When a prompt is passed, its own last non-blank line (the tail of
+# its "## End of run" examples) is searched for INSIDE the transcript; the
+# first match is the END of the echoed copy (the prompt is echoed once, before
+# any real agent output), so only text strictly AFTER it is eligible to supply
+# a verdict. A CLI that never echoes the prompt (claude) — or no prompt passed
+# at all — leaves no match, and the search silently falls back to the whole
+# transcript, unchanged from before #62.
 extract_status() {
-  status_line="$(grep -E 'LOOP_STATUS:' "$1" 2>/dev/null | tail -n 1 || true)"
+  es_transcript="$1"
+  es_agent_rc="${2:?extract_status: missing agent exit code}"
+  es_prompt="${3:-}"
+
+  es_search_from=1
+  if [ -n "$es_prompt" ]; then
+    es_anchor="$(printf '%s\n' "$es_prompt" | awk 'NF { line = $0 } END { print line }')"
+    if [ -n "$es_anchor" ]; then
+      es_anchor_ln="$(grep -Fn -- "$es_anchor" "$es_transcript" 2>/dev/null \
+        | head -n 1 | cut -d: -f1 || true)"
+      if [ -n "$es_anchor_ln" ]; then
+        es_search_from=$((es_anchor_ln + 1))
+      fi
+    fi
+  fi
+
+  status_line="$(tail -n "+$es_search_from" "$es_transcript" 2>/dev/null \
+    | grep -E 'LOOP_STATUS:' | tail -n 1 || true)"
   status_word="$(printf '%s\n' "$status_line" \
     | sed -E 's/.*LOOP_STATUS:[[:space:]]*([A-Za-z]+).*/\1/')"
-  es_agent_rc="${2:?extract_status: missing agent exit code}"
   case "$status_word" in
     DONE | CLEAN | IDLE | BLOCKED) printf '%s' "$status_word" ;;
     '')
@@ -445,7 +486,10 @@ run_phase() {
   echo "agent ($agent) exited $agent_rc" >>"$log"
 
   # --- outcome + token cost -------------------------------------------------
-  status="$(extract_status "$transcript" "$agent_rc")"
+  # $prompt (rendered above) is passed through so extract_status can skip past
+  # a codex-style echoed copy of it rather than reading the echo's own
+  # LOOP_STATUS examples as the verdict (issue #62).
+  status="$(extract_status "$transcript" "$agent_rc" "$prompt")"
   tokens="$(extract_tokens "$agent" "$transcript")"
   echo "LOOP_TOKENS: $tokens" >>"$log"
 

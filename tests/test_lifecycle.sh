@@ -293,7 +293,11 @@ tc_nonempty_queue_prepares_fresh_clone() {
 # human-needed BLOCKED: the next tick just retries on its own with no operator
 # action. The non-zero-exit-without-a-verdict signal is only a proxy for "the
 # agent died before doing work" — the engine does not verify GitHub state (see
-# LOOP_STATUS in CONTEXT.md).
+# LOOP_STATUS in CONTEXT.md). This phase's default agent is claude, which never
+# echoes the prompt into its transcript (docs/cli-shapes.md) — this plain,
+# echo-free transcript is exactly the case that must keep working unchanged
+# after #62's fix (see the codex-echo cases in test_invocation.sh, which cover
+# the CLI that DOES echo the prompt).
 tc_verdictless_nonzero_exit_yields_retry() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
