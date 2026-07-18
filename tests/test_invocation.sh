@@ -23,12 +23,22 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Point the engine at a real fixture repo and mark the phase's queue non-empty so
 # the tick reaches the clone + dispatch path. The scripted `sbx` stdout is the
-# agent transcript. Call as: prime_dispatch <phase> <transcript-text>
+# agent's raw output. Call as: prime_dispatch <phase> <transcript-text>
+#
+# <transcript-text> is always the intended human-readable transcript, regardless
+# of phase: for review (codex) it is scripted as-is (codex's raw stdout IS the
+# transcript, byte-for-byte unchanged by issue #67). For implement (claude) it
+# is wrapped as a claude JSON sidecar (`wc_claude_json`, no usage field) —
+# claude's real argv always passes --output-format json now, so its raw stdout
+# is that JSON document; loop.sh derives <transcript-text> back out of it via
+# `jq -r '.result'` before extract_status/extract_tokens ever run, so every
+# existing implement-phase case here already exercises that derived-transcript
+# path (issue #67's synthetic-JSON-fixture coverage).
 prime_dispatch() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
   printf '1\n' | wc_stub_stdout gh
-  printf '%s' "$2" | wc_stub_stdout sbx
+  wc_script_agent_stdout "$1" "$2"
 }
 
 # A realistic codex-style transcript PREFIX for <phase>: the CLI banner, the
@@ -73,7 +83,12 @@ tc_render_prompts_instruct_verification_discovery() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
   printf '1\n' | wc_stub_stdout gh
-  printf 'LOOP_STATUS: DONE' | wc_stub_stdout sbx
+  # Scripted as a claude JSON sidecar: the implement tick runs first and its
+  # real argv now always passes --output-format json (issue #67). The review
+  # tick that follows reuses the same tool-wide sbx stub; this test asserts
+  # only rendered-prompt content, never a transcript-derived outcome, so
+  # codex reading the raw JSON text as its own (unparsed) transcript is fine.
+  wc_claude_json 'LOOP_STATUS: DONE' | wc_stub_stdout sbx
   run_loop implement >/dev/null 2>&1
   j_implement="$(wc_journal)"
   run_loop review >/dev/null 2>&1
@@ -110,7 +125,9 @@ tc_render_leaves_no_declared_var_unexpanded() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
   printf '1\n' | wc_stub_stdout gh
-  printf 'LOOP_STATUS: DONE' | wc_stub_stdout sbx
+  # See tc_render_prompts_instruct_verification_discovery above: scripted as a
+  # claude JSON sidecar since the implement tick (claude) runs first.
+  wc_claude_json 'LOOP_STATUS: DONE' | wc_stub_stdout sbx
   run_loop implement >/dev/null 2>&1
   run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
@@ -795,12 +812,17 @@ tc_missing_template_blocks() {
 # ============================================================================
 
 # implement -> claude, headless, re-attached to the phase's named sandbox.
+# --output-format json (issue #67) is asserted here too: it is claude's only
+# usage-carrying output shape, and this is the invocation that makes the
+# claude JSON-sidecar fixtures elsewhere in this file (wc_claude_json) a
+# faithful stand-in for what claude's real stdout looks like.
 tc_implement_invokes_claude_headless() {
   prime_dispatch implement "LOOP_STATUS: DONE"
   run_loop implement >/dev/null 2>&1
   j="$(wc_journal)"
   assert_contains "$j" "sbx exec testrepo-afk-implement claude -p" "claude -p via sbx exec"
   assert_contains "$j" "--dangerously-skip-permissions" "claude headless flag"
+  assert_contains "$j" "--output-format json" "claude runs in JSON mode so usage is parseable (issue #67)"
 }
 
 # review -> codex exec, re-attached to the review sandbox.
@@ -863,9 +885,9 @@ tc_codex_model_pin_precedes_prompt() {
 # Per-phase agent pass-through args (issue #42)
 # ============================================================================
 
-# With both knobs unset (the test config's default), the invocation is
-# argv-identical to today's for both agents/phases: no trailing extra tokens
-# after each agent's own headless flag.
+# With both knobs unset (the test config's default), the args knob itself adds
+# nothing for either agent/phase: no trailing extra tokens after each agent's
+# own table-built flags.
 tc_agent_args_unset_leaves_claude_argv_unchanged() {
   prime_dispatch implement "LOOP_STATUS: DONE"
   run_loop implement >/dev/null 2>&1
@@ -884,13 +906,15 @@ tc_agent_args_unset_leaves_codex_argv_unchanged() {
 }
 
 # A set IMPLEMENT_AGENT_ARGS word-splits and is appended AFTER the table-built
-# flags (claude: -p <prompt> --dangerously-skip-permissions <extra...>).
+# flags (claude: -p <prompt> --dangerously-skip-permissions --output-format
+# json <extra...> — the JSON-mode flag, issue #67, is part of the table-built
+# argv the extra args must land after).
 tc_agent_args_set_appends_after_table_flags_claude() {
   prime_dispatch implement "LOOP_STATUS: DONE"
   wc_set_config IMPLEMENT_AGENT_ARGS "--reasoning-effort low --extra-flag"
   run_loop implement >/dev/null 2>&1
   assert_journal_contains \
-    "--dangerously-skip-permissions --reasoning-effort low --extra-flag" \
+    "--dangerously-skip-permissions --output-format json --reasoning-effort low --extra-flag" \
     "extra args word-split and appended after claude's table-built flags"
 }
 
@@ -1126,42 +1150,150 @@ tc_tokens_codex_next_line_comma() {
   assert_not_contains "$log" "LOOP_TOKENS: UNKNOWN" "the new codex shape must not read as UNKNOWN"
 }
 
-# Regression (issue #64): claude's real argv (see tc_implement_invokes_claude_headless)
-# never passes --output-format json, so no real claude transcript is ever
-# JSON-shaped -- the old grep for input_tokens/total_tokens JSON fields was
-# dead code, unreachable from claude's own invocation, and every real claude
-# tick logged LOOP_TOKENS: UNKNOWN despite it. `wc_agent claude tokens` is now
-# a documented no-op. Prove it stays that way even when a scripted transcript
-# HAPPENS to look like an --output-format json result (e.g. from a stray
-# --output-format json usage line elsewhere) -- it must still read UNKNOWN,
-# never scrape the figure.
-tc_tokens_claude_json_shaped_transcript_still_unknown() {
-  prime_dispatch implement $'{"type":"result","usage":{"input_tokens":8321}}\nLOOP_STATUS: DONE'
+# Fixed (issue #67, follow-up to #64 and to a code-review finding on this
+# issue): claude's real argv now always passes --output-format json (see
+# tc_implement_invokes_claude_headless), so its raw stdout IS the JSON-sidecar
+# shape `wc_agent claude tokens` reads -- no longer dead code. Per LIVE
+# VERIFICATION against claude CLI 2.1.214 (docs/cli-shapes.md, 2026-07-18),
+# usage.total_tokens does not exist; the real fields are the four-field sum
+# (input_tokens + cache_read_input_tokens + cache_creation_input_tokens +
+# output_tokens), and the LAST entry of usage.iterations -- the final API
+# call -- is preferred over the cumulative top-level usage. This fixture has
+# TWO iterations entries whose four-field sums differ from each other AND from
+# the cumulative top-level usage, so a filter that summed the wrong thing
+# (first entry, or the top-level cumulative figure) would report a different,
+# wrong number here -- the core acceptance criterion of this issue's review
+# fix.
+tc_tokens_claude_last_iteration_wins() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  jq -n '{type:"result", subtype:"success", is_error:false, result:"LOOP_STATUS: DONE",
+          usage:{input_tokens:12, cache_creation_input_tokens:7458, cache_read_input_tokens:14968, output_tokens:5,
+                 iterations:[
+                   {input_tokens:10, cache_creation_input_tokens:5, cache_read_input_tokens:20, output_tokens:1},
+                   {input_tokens:2, cache_creation_input_tokens:7453, cache_read_input_tokens:14948, output_tokens:4}
+                 ]}}' \
+    | wc_stub_stdout sbx
   run_loop implement >/dev/null 2>&1
   log="$(cat "$(phase_log implement)")"
-  assert_contains "$log" "LOOP_TOKENS: UNKNOWN" \
-    "claude token extraction is a documented no-op (issue #64): a JSON-usage-shaped transcript is never parsed"
-  assert_not_contains "$log" "LOOP_TOKENS: 8321" \
-    "the JSON usage figure must never be scraped for claude"
+  assert_contains "$log" "LOOP_TOKENS: 22407" \
+    "the LAST iterations entry's four-field sum wins (2+14948+7453+4) -- not the first entry's 36, nor the cumulative top-level sum's 22443"
+  assert_contains "$log" "LOOP_STATUS: DONE" \
+    "status still derives from the sidecar's .result field, unaffected by usage"
 }
 
-# The documented, common case (issue #64): claude's actual plain-text
-# transcript -- no usage line of any kind, exactly what -p without
-# --output-format produces -- must also read UNKNOWN. Distinct from
-# tc_tokens_missing_is_unknown (unchanged, pre-existing) in intent: this one is
-# the regression test tying the always-UNKNOWN behavior to claude by name.
-tc_tokens_claude_plain_text_transcript_is_unknown() {
+# When usage.iterations is entirely absent, wc_agent claude tokens falls back
+# to the same four-field sum computed over the cumulative top-level .usage.
+tc_tokens_claude_top_level_sum_when_iterations_absent() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  jq -n '{type:"result", subtype:"success", is_error:false, result:"LOOP_STATUS: DONE",
+          usage:{input_tokens:2, cache_creation_input_tokens:7453, cache_read_input_tokens:14948, output_tokens:4}}' \
+    | wc_stub_stdout sbx
+  run_loop implement >/dev/null 2>&1
+  log="$(cat "$(phase_log implement)")"
+  assert_contains "$log" "LOOP_TOKENS: 22407" \
+    "falls back to the cumulative top-level four-field sum when usage.iterations is absent"
+}
+
+# Same fallback, but usage.iterations is present and explicitly empty (e.g. a
+# session that made zero API calls) rather than simply missing -- both shapes
+# must degrade the same way.
+tc_tokens_claude_top_level_sum_when_iterations_empty() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  jq -n '{type:"result", subtype:"success", is_error:false, result:"LOOP_STATUS: DONE",
+          usage:{input_tokens:2, cache_creation_input_tokens:7453, cache_read_input_tokens:14948, output_tokens:4, iterations:[]}}' \
+    | wc_stub_stdout sbx
+  run_loop implement >/dev/null 2>&1
+  log="$(cat "$(phase_log implement)")"
+  assert_contains "$log" "LOOP_TOKENS: 22407" \
+    "falls back to the cumulative top-level four-field sum when usage.iterations is an empty array"
+}
+
+# A usage object present but missing some of the four fields entirely (not
+# merely zero -- absent) must still sum to a number via jq's `// 0`
+# defaulting, never silently degrade to UNKNOWN just because the shape is
+# partial.
+tc_tokens_claude_partial_usage_still_degrades_to_a_number() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  jq -n '{type:"result", subtype:"success", is_error:false, result:"LOOP_STATUS: DONE", usage:{output_tokens:9}}' \
+    | wc_stub_stdout sbx
+  run_loop implement >/dev/null 2>&1
+  log="$(cat "$(phase_log implement)")"
+  assert_contains "$log" "LOOP_TOKENS: 9" \
+    "a partially-missing usage object still sums to a number (missing fields default to 0), never UNKNOWN"
+}
+
+# The documented common case: a sidecar with no usage field at all (a
+# defensive case -- the engine's own argv always requests one now, but an
+# agent build that omits it, or a hand-edited sidecar, must still degrade
+# cleanly) reads UNKNOWN, never a fabricated figure. Every prime_dispatch
+# implement-phase case throughout this file already exercises exactly this
+# path (prime_dispatch wraps with no usage arg), since it is the ordinary
+# shape for a transcript-only test that isn't about tokens at all.
+tc_tokens_claude_no_usage_field_is_unknown() {
   prime_dispatch implement $'implementing the fix...\nran the tests, all green\nLOOP_STATUS: DONE'
   run_loop implement >/dev/null 2>&1
   log="$(cat "$(phase_log implement)")"
   assert_contains "$log" "LOOP_TOKENS: UNKNOWN" \
-    "claude's real plain-text transcript never carries a parseable token figure"
+    "a sidecar with no usage field yields UNKNOWN, never a fabricated figure"
   assert_contains "$log" "LOOP_STATUS: DONE" "the unknown token count never disturbs the status"
+}
+
+# A sidecar that fails to parse as JSON at all (garbled/truncated stdout, e.g.
+# from a crashed sandbox) must degrade to UNKNOWN tokens and an empty derived
+# transcript -- never crash the tick under set -e. Exercises the jq-failure
+# fallback in run_phase directly (loop.sh), distinct from every OTHER case in
+# this file, which scripts well-formed JSON via wc_claude_json/jq -n.
+tc_claude_invalid_json_sidecar_degrades_gracefully() {
+  url="$(wc_make_fixture_repo target)"
+  wc_set_config REPO_URL "$url"
+  printf '1\n' | wc_stub_stdout gh
+  printf 'not json at all -- the sandbox printed garbage\n' | wc_stub_stdout sbx
+  run_loop implement >/dev/null 2>&1
+  log_path="$(phase_log implement)"
+  log="$(cat "$log_path")"
+  assert_contains "$log" "LOOP_TOKENS: UNKNOWN" "unparseable JSON yields UNKNOWN tokens, never a crash"
+  assert_one_loop_status "$log_path"
+  assert_contains "$(tail -n 1 "$log_path")" "LOOP_STATUS: BLOCKED" \
+    "an empty derived transcript (jq failed) has no verdict -> BLOCKED at agent exit 0"
+}
+
+# The JSON sidecar (issue #67) is preserved next to the derived transcript, not
+# just folded into it -- `wc_agent claude tokens` and an operator debugging a
+# parse failure both need the raw file, and it must itself be valid JSON.
+tc_claude_json_sidecar_saved_alongside_transcript() {
+  prime_dispatch implement $'hello from the agent\nLOOP_STATUS: DONE'
+  run_loop implement >/dev/null 2>&1
+  log="$(phase_log implement)"
+  sidecar="${log%.log}.claude.json"
+  transcript="${log%.log}.transcript"
+  assert_file_exists "$sidecar"
+  assert_file_exists "$transcript"
+  jq empty "$sidecar" || wc_fail "claude JSON sidecar must itself be valid JSON: $sidecar"
+  assert_contains "$(cat "$sidecar")" "hello from the agent" "the sidecar carries the .result text too"
+}
+
+# The codex (review) path never produces a JSON sidecar at all -- issue #67
+# only touches the claude branch; codex's dispatch is byte-for-byte unchanged.
+tc_review_codex_has_no_json_sidecar() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  log="$(phase_log review)"
+  assert_no_dir "${log%.log}.claude.json" "codex never writes a claude JSON sidecar"
 }
 
 # Token extraction is strictly per-agent-CLI: prose that merely mentions "tokens"
 # with a number, in a shape the configured CLI does not itself emit, must NOT be
-# scraped (the old generic any-CLI fallback is gone) -> UNKNOWN.
+# scraped (the old generic any-CLI fallback is gone) -> UNKNOWN. The number here
+# lives in claude's .result reply text, not in the sidecar's .usage block, which
+# is the only place wc_agent claude tokens ever looks (issue #67).
 tc_tokens_prose_is_not_scraped() {
   prime_dispatch implement $'used a lot of tokens today: 999999\nLOOP_STATUS: DONE'
   run_loop implement >/dev/null 2>&1
@@ -1227,12 +1359,15 @@ tc_gate_blocked_has_no_token_line() {
 # can script "what the gate saw" and "what the recheck finds afterward"
 # independently within a single tick.
 # Call as: prime_relabel_check <phase> <issue-number> <post-check-labels> <transcript>
+# <transcript> is wrapped as a claude JSON sidecar for the implement phase,
+# same as prime_dispatch above (issue #67) — the review phase (codex) scripts
+# it as-is.
 prime_relabel_check() {
   url="$(wc_make_fixture_repo target)"
   wc_set_config REPO_URL "$url"
   printf '%s\n' "$2" | wc_stub_stdout_sub gh issue
   printf '%s\n' "$3" | wc_stub_stdout_sub gh api
-  printf '%s' "$4" | wc_stub_stdout sbx
+  wc_script_agent_stdout "$1" "$4"
 }
 
 # Regression (issue #27): the #20 fix relies entirely on prompt prose ("relabel

@@ -62,6 +62,10 @@ tc_prereq_passes_without_docker() {
   out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
   assert_contains "$out" "sbx daemon ready" "reports the sbx daemon readiness check"
   assert_not_contains "$out" "docker" "prereqs never mention docker"
+  # jq (issue #67): the claude phase's transcript is derived from its JSON
+  # sidecar via jq, run on the host — a real (unstubbed) binary in this test
+  # environment, so the prereq check reports it present.
+  assert_contains "$out" "jq present" "reports the jq prereq check by name (issue #67)"
   j="$(wc_journal)"
   assert_contains "$j" "sbx daemon status" "probes the sbx daemon"
   assert_not_contains "$j" "docker info" "never probes a host Docker daemon"

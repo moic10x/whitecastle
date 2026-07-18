@@ -76,7 +76,8 @@ decisions are recorded in [docs/adr/](docs/adr/).
   prompt for a password from a non-interactive session, so a headless run fails
   even when the daemon is healthy. The prereq gate now catches this up front.
 - `gh`, authenticated on the host for your target repo
-- `git` and `envsubst`
+- `git`, `envsubst`, and `jq` (the claude phase's transcript is derived from
+  its `--output-format json` sidecar via `jq`, run on the host — issue #67)
 - The agent CLIs you configure per phase: `claude` and/or `codex`
 - GitHub CI on the target repo that runs on pull requests — the authoritative
   verification the review phase gates on. The loop still runs without it, but the

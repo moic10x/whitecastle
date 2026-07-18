@@ -245,7 +245,10 @@ ensure_base_clone() {
 # this table, whenever a CLI changes — the shapes are verified, never guessed.
 #
 #   wc_agent <agent> argv    <prompt> <model>  -> sets array WC_AGENT_ARGV
-#   wc_agent <agent> tokens  <transcript>      -> prints the token count (or nothing)
+#   wc_agent <agent> tokens  <file>             -> prints the token count (or nothing)
+#     <file> is agent-specific: the plain-text transcript for codex, but the
+#     raw JSON sidecar for claude (issue #67) — loop.sh's run_phase passes
+#     whichever one the agent's own `tokens` op actually reads.
 #   wc_agent <agent> credfile                  -> prints the in-container cred path
 #   wc_agent <agent> exit_gesture              -> prints the interactive-TUI exit command
 #
@@ -258,25 +261,55 @@ wc_agent() {
     claude)
       case "$wc_ag_op" in
         argv)
-          # claude: headless prompt via -p; a model pin adds --model.
-          WC_AGENT_ARGV=(-p "$1" --dangerously-skip-permissions)
+          # claude: headless prompt via -p; --output-format json (issue #67)
+          # makes stdout a single JSON document (fields alongside a `.result`
+          # reply and a `.usage` block) instead of plain text -- the only shape
+          # that carries real token usage (docs/cli-shapes.md). loop.sh
+          # captures that JSON to a sidecar and DERIVES the plain-text
+          # transcript from `.result` via jq, so extract_status and the
+          # operator still read exactly the plain text they always have; only
+          # this table's `tokens` op below reads the JSON directly. A model
+          # pin adds --model.
+          WC_AGENT_ARGV=(-p "$1" --dangerously-skip-permissions --output-format json)
           if [ -n "$2" ]; then WC_AGENT_ARGV+=(--model "$2"); fi
           ;;
         tokens)
-          # No-op by design (issue #64). Usage is only ever a JSON
-          # input_tokens/total_tokens field, and only with --output-format
-          # json/stream-json (docs/cli-shapes.md) -- but `argv` above never
-          # passes that flag, so a real claude transcript is ALWAYS plain
-          # text and NEVER carries that shape. A grep for it here would be
-          # dead code that can never match the transcript this table's own
-          # `argv` op produces, so there is nothing to extract: this prints
-          # nothing and the caller (extract_tokens in loop.sh) yields
-          # UNKNOWN, honestly, on every claude tick.
+          # Rewritten (issue #67 follow-up, code review): the prior filter's
+          # preferred usage.total_tokens branch was never live-verified and,
+          # per LIVE VERIFICATION against claude CLI 2.1.214 on this host
+          # (`claude -p 'Reply with exactly: ok' --output-format json`,
+          # 2026-07-18 -- docs/cli-shapes.md), that field does not exist;
+          # the branch never fired and is dropped, per the repo's
+          # verified-never-guessed rule. $1 here is the JSON SIDECAR file
+          # loop.sh captured claude's raw stdout to, NOT the derived
+          # plain-text transcript (which has no usage field at all, only the
+          # agent's reply text).
           #
-          # Passing --output-format json WOULD carry usage, but the same
-          # transcript is also what extract_status parses for its plain
-          # LOOP_STATUS: line and what the operator reads by hand -- a JSON
-          # transcript would break both, so that trade is not made here.
+          # Verified shape: top-level .usage carries CUMULATIVE totals for the
+          # whole session (input_tokens, cache_creation_input_tokens,
+          # cache_read_input_tokens, output_tokens, plus fields this filter
+          # ignores). .usage.iterations is an array of per-API-message usage
+          # entries with those same four fields; its LAST element describes
+          # the final API call, and that entry's four-field sum IS the final
+          # context-window occupancy the loop.sh step-5 comment promises
+          # (comparable to codex's figure) -- so it is preferred over the
+          # cumulative top-level figure. Fall back to the same four-field sum
+          # over the cumulative top-level .usage when iterations is
+          # absent/empty (each field defaults to 0 via `//`, so a
+          # partially-missing usage object still degrades to a number rather
+          # than failing outright). A sidecar with neither yields nothing, so
+          # the caller (extract_tokens in loop.sh) yields UNKNOWN -- same
+          # best-effort, never-fails-the-tick contract as codex's grep below.
+          jq -r '
+            def four_sum:
+              ((.input_tokens // 0) + (.cache_read_input_tokens // 0)
+                + (.cache_creation_input_tokens // 0) + (.output_tokens // 0));
+            if ((.usage.iterations // []) | length) > 0 then
+              (.usage.iterations[-1] | four_sum)
+            elif (.usage != null) then
+              (.usage | four_sum)
+            else empty end
+          ' "$1" 2>/dev/null
           ;;
         credfile)
           # shellcheck disable=SC2016  # $HOME is literal: expanded in-container, not on host
