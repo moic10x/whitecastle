@@ -116,11 +116,36 @@ guess past missing context, and never open a PR you are not confident in.
      same branch and PR. If that comment's body also contains a
      `SIGN:` line, commit that sign to `LEARNINGS.md` at the repo root as part
      of this same fix — see step 2.
-   - **Found none**: cut a fresh branch from the latest default branch,
-     exactly as before:
-     `git switch -c ${BRANCH_PREFIX}/<issue-number>-<short-slug> origin/main`.
+   - **Found none**: an open PR is not the only place prior work can be
+     hiding. A tick can also die after `git push -u origin <branch>` in the
+     Publish step below but before `gh pr create` runs (or before the label
+     flip records it) — the branch lands on the remote finished, but with no
+     PR and no comment pointing at it. Probe for that second crash window
+     before assuming a fresh start:
+     `git ls-remote origin "refs/heads/${BRANCH_PREFIX}/<n>-*"`.
+     - **A branch matches**: adopt it the same way as **Found one** —
+       `git switch <branch>` (creating a local branch tracking
+       `origin/<branch>` if you do not already have one) — then verify its
+       state before trusting it: read what it actually contains
+       (`git log origin/main..<branch>`) and re-run this issue's verification
+       (step 3 below) against it rather than assuming the pushed work is
+       complete or correct. Re-check for a PR on this exact head one more
+       time before creating one — `gh pr list --head <branch> --state open
+       --json number` — in case the first search above simply missed an
+       already-created one (index lag, or an earlier crash right after `gh pr
+       create`): if one turns up, treat it exactly like **Found one**;
+       otherwise this branch genuinely has no PR yet, so open the missing PR
+       on it in the Publish step below (the **Otherwise** case) instead of
+       cutting a new branch. This sequence is idempotent on either side of
+       `gh pr create`: whichever half of that command a previous tick
+       crashed on, this tick lands on the same branch and opens (or reuses)
+       exactly one PR — never a competing second branch or PR.
+     - **No branch matches**: cut a fresh branch from the latest default
+       branch, exactly as before:
+       `git switch -c ${BRANCH_PREFIX}/<issue-number>-<short-slug> origin/main`.
    Never work on the default branch, and never cut a fresh branch when this
-   issue already has one open.
+   issue already has one open, whether via an open PR or a pushed branch with
+   no PR yet.
 2. **Implement.** Make the smallest change that fully satisfies the issue. Add
    or update tests for the behavior you change. Leave no commented-out code and
    no TODO markers in what you commit.
@@ -186,7 +211,8 @@ guess past missing context, and never open a PR you are not confident in.
      requirement — with this tick's commands and output per the paragraph
      above, keep the rest of the body intact, and push the update with
      `gh pr edit <pr> --body "$BODY"`.
-   - **Otherwise** (a fresh branch with no existing PR), open one against the
+   - **Otherwise** (no existing PR to update — a fresh branch, or a branch
+     step 1's second probe adopted that had none), open one against the
      target repo's default branch **as a draft** — the loop still owns it, and
      only the review phase's clear step marks it ready for a human. Put
      `Closes #<n>` in the body alongside the `## Verification evidence`
