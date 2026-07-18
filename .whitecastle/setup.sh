@@ -550,27 +550,12 @@ sbx_gh_authenticated() {
 # codex in particular can land on an update/menu prompt ("1. Update now / 2.
 # Skip … Press enter to continue") on open, where a reflexive Enter silently
 # upgrades codex inside the loop sandbox — call that out explicitly.
-#
-# Issue #61: the warning above is belt-and-suspenders only. The real guard is
-# mechanical: wc_agent's selfupdate_guard_argv (lib.sh) supplies extra argv
-# (codex: `-c check_for_update_on_startup=false`, verified against the
-# installed CLI in docs/cli-shapes.md; claude: none known) passed to the TUI
-# attach below, so codex never performs the startup check that surfaces the
-# update/menu prompt in the first place — a blind Enter has nothing to hit.
 login_and_verify() {
   phase="$1"
   sbx_name="$(sandbox_for "$phase")"
   agent="$(agent_for "$phase")"
   cred="$(wc_agent "$agent" credfile)"
   exit_gesture="$(wc_agent "$agent" exit_gesture)"
-  wc_agent "$agent" selfupdate_guard_argv
-  # `${#WC_AGENT_ARGV[@]}` (never bare `"${WC_AGENT_ARGV[@]}"`) guards the
-  # empty-array case: under `set -u`, bash 3.2 (the macOS system bash) errors
-  # on an empty array's `[@]` expansion, which is exactly claude's case here.
-  update_guard_argv=()
-  if [ "${#WC_AGENT_ARGV[@]}" -gt 0 ]; then
-    update_guard_argv=("${WC_AGENT_ARGV[@]}")
-  fi
 
   say ""
   say "  [$phase] sandbox: $sbx_name (agent: $agent)"
@@ -580,9 +565,6 @@ login_and_verify() {
   warn "    if $agent opens on an update/menu prompt (e.g. \"1. Update now / 2. Skip\"),"
   warn "    do NOT press Enter out of habit — a blind Enter can select \"Update now\" and"
   warn "    upgrade $agent inside the sandbox as a side effect."
-  if [ "${#update_guard_argv[@]}" -gt 0 ]; then
-    say "    (mechanical guard: $agent is launched with ${update_guard_argv[*]}, which disables its on-open update check — issue #61)"
-  fi
   say "    gh auth login is separate and does not run inside that TUI (below)."
   if is_interactive; then
     # The clean way out is each agent's own exit gesture ($exit_gesture, named
@@ -606,11 +588,7 @@ login_and_verify() {
     # default disposition immediately after so Ctrl+C keeps working everywhere
     # else in the wizard.
     trap ':' INT
-    if [ "${#update_guard_argv[@]}" -gt 0 ]; then
-      sbx run --name "$sbx_name" -- "${update_guard_argv[@]}" || warn "    interactive sbx session exited non-zero"
-    else
-      sbx run --name "$sbx_name" -- || warn "    interactive sbx session exited non-zero"
-    fi
+    sbx run --name "$sbx_name" -- || warn "    interactive sbx session exited non-zero"
     trap - INT
     pause "    Press Enter once you have logged into $agent and left with $exit_gesture..."
     # Probe before running the device flow (issue #63): `sbx exec` allocates no

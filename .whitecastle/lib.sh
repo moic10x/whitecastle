@@ -248,12 +248,6 @@ ensure_base_clone() {
 #   wc_agent <agent> tokens  <transcript>      -> prints the token count (or nothing)
 #   wc_agent <agent> credfile                  -> prints the in-container cred path
 #   wc_agent <agent> exit_gesture              -> prints the interactive-TUI exit command
-#   wc_agent <agent> selfupdate_guard_argv      -> sets array WC_AGENT_ARGV to extra
-#                                                  argv (possibly empty) that suppresses
-#                                                  an unattended self-update; see
-#                                                  docs/cli-shapes.md and
-#                                                  docs/adr/0003-codex-self-update-guard.md
-#                                                  (issue #61)
 #
 # Returns 3 for an unknown agent (any operation).
 wc_agent() {
@@ -294,14 +288,6 @@ wc_agent() {
           # claude's own slash command to leave the session.
           printf '%s' '/exit'
           ;;
-        selfupdate_guard_argv)
-          # No verified claude CLI flag or config key suppresses an on-open
-          # self-update prompt (issue #61) — the regression that motivated this
-          # guard (QA run #4) was codex-specific. Explicit empty assignment
-          # (never left unset) so a stale WC_AGENT_ARGV from a prior codex call
-          # in the same shell can never leak into a claude invocation.
-          WC_AGENT_ARGV=()
-          ;;
       esac
       ;;
     codex)
@@ -311,11 +297,7 @@ wc_agent() {
           # the White Castle source repo):
           # `codex exec [OPTIONS] [PROMPT]` — a model pin's -m is an OPTION and
           # goes BEFORE the positional prompt, never after it.
-          # `-c check_for_update_on_startup=false` (issue #61) disables codex's
-          # own startup update check so a headless tick can never block on, or
-          # act on, an update/menu prompt — see docs/cli-shapes.md for how this
-          # config key was verified.
-          WC_AGENT_ARGV=(exec -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox)
+          WC_AGENT_ARGV=(exec --dangerously-bypass-approvals-and-sandbox)
           if [ -n "$2" ]; then WC_AGENT_ARGV+=(-m "$2"); fi
           WC_AGENT_ARGV+=("$1")
           ;;
@@ -338,15 +320,6 @@ wc_agent() {
           # NOT "exit", and NOT a bare Enter (which can trigger codex's
           # update/menu prompt instead of leaving the session).
           printf '%s' '/quit'
-          ;;
-        selfupdate_guard_argv)
-          # Same config key as the headless `argv` case above, passed as extra
-          # `sbx run --name … -- <argv>` argv (issue #61) so the interactive TUI
-          # attach used for the operator's login step (setup.sh login_and_verify)
-          # never performs its own on-open update check either — the actual
-          # regression this guard exists for (QA run #4: a bare Enter at that
-          # prompt upgraded codex 0.142.4 -> 0.144.5 inside the sandbox).
-          WC_AGENT_ARGV=(-c check_for_update_on_startup=false)
           ;;
       esac
       ;;
