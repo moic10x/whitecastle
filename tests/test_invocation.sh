@@ -742,6 +742,32 @@ tc_review_invokes_codex_exec() {
   assert_contains "$j" "--dangerously-bypass-approvals-and-sandbox" "codex headless flag"
 }
 
+# Issue #61: codex's on-open update/menu prompt ("1. Update now / 2. Skip …")
+# can be triggered by a stray Enter — QA run #4 observed a bare Enter upgrade
+# codex 0.142.4 -> 0.144.5 inside the loop sandbox. `-c
+# check_for_update_on_startup=false` (verified against the installed codex CLI
+# — docs/cli-shapes.md) disables the startup check that surfaces that prompt,
+# so it is added to codex's headless argv too, as defense in depth (a headless
+# `codex exec` tick has no TTY to act on a prompt in the first place). It must
+# precede the bypass flag: OPTIONS come before the positional PROMPT per the
+# verified `codex exec [OPTIONS] [PROMPT]` shape, matching how `-m` is placed.
+tc_codex_headless_dispatch_disables_update_check() {
+  prime_dispatch review "LOOP_STATUS: CLEAN"
+  run_loop review >/dev/null 2>&1
+  assert_journal_contains \
+    "codex exec -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox" \
+    "codex headless argv disables its own on-open update check (issue #61)"
+}
+
+# claude has no verified equivalent self-update-guard flag (issue #61) — its
+# headless argv must never pick up the codex-specific one.
+tc_claude_headless_dispatch_unaffected_by_selfupdate_guard() {
+  prime_dispatch implement "LOOP_STATUS: DONE"
+  run_loop implement >/dev/null 2>&1
+  assert_not_contains "$(wc_journal)" "check_for_update_on_startup" \
+    "the codex-specific guard flag never leaks into claude's argv"
+}
+
 # Regression (issue #16): the engine dispatches via `sbx exec <sandbox> <agent>
 # …`, the non-interactive primitive — NEVER `sbx run --name … --`, the pty-
 # oriented attach that swallows agent output and dies "inspect exec: context
@@ -808,8 +834,11 @@ tc_agent_args_unset_leaves_codex_argv_unchanged() {
   prime_dispatch review "LOOP_STATUS: CLEAN"
   run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
-  assert_contains "$j" "sbx exec testrepo-afk-review codex exec --dangerously-bypass-approvals-and-sandbox" \
-    "codex argv unchanged"
+  # codex's table-built argv now leads with the issue #61 self-update guard
+  # flag (-c check_for_update_on_startup=false), added before the bypass flag.
+  assert_contains "$j" \
+    "sbx exec testrepo-afk-review codex exec -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox" \
+    "codex argv unchanged (plus the issue #61 self-update guard flag)"
   assert_not_contains "$j" "--reasoning" "no extra args appended when unset"
 }
 
@@ -832,7 +861,8 @@ tc_agent_args_set_appends_after_table_flags_codex() {
   wc_set_config REVIEW_AGENT_ARGS "--reasoning-effort low"
   run_loop review >/dev/null 2>&1
   j="$(wc_journal)"
-  assert_contains "$j" "codex exec --dangerously-bypass-approvals-and-sandbox" "codex table-built flags present"
+  assert_contains "$j" "codex exec -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox" \
+    "codex table-built flags present"
   # The extra args must be the LAST tokens on the invocation line (after the
   # %q-quoted prompt token), proving they were appended rather than inserted
   # mid-argv (which would land them before the prompt, like a model pin).

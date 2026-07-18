@@ -319,6 +319,40 @@ tc_setup_source_never_claims_a_shell_opens() {
   assert_not_contains "$src" "shell opens" "no wording claiming a shell opens"
 }
 
+# Issue #61: a real, mechanical guard against codex's on-open update/menu
+# prompt (QA run #4: a bare Enter upgraded codex 0.142.4 -> 0.144.5 inside the
+# loop sandbox), not just the textual warning PR #60 added. login_and_verify
+# prints an unconditional note naming the guard flag whenever
+# wc_agent's selfupdate_guard_argv (lib.sh) returns one — codex only, per
+# docs/cli-shapes.md. Scoped per phase the same way
+# tc_wizard_step6_instructions_match_agent_tui is, since both phases' output is
+# concatenated and claude/codex would otherwise both appear somewhere in $out.
+tc_wizard_step6_notes_codex_selfupdate_guard_flag() {
+  setup="$(install_with_fixture)"
+  out="$(WC_ASSUME_YES=1 bash "$setup" 2>&1)"
+  implement_block="${out%%\[review\] sandbox:*}"
+  review_block="${out#*\[review\] sandbox:}"
+  # fixture config: claude implements, codex reviews (tests/lib/harness.sh).
+  assert_contains "$review_block" "check_for_update_on_startup=false" \
+    "codex (review phase) notes the mechanical self-update guard flag"
+  assert_not_contains "$implement_block" "check_for_update_on_startup" \
+    "claude (implement phase) has no self-update guard flag to note"
+}
+
+# Static source-level guard, same rationale as
+# tc_setup_source_never_claims_a_shell_opens: the interactive `sbx run` attach
+# only runs when is_interactive() is true, which the hermetic harness never is,
+# so no black-box run ever executes that line. Grep the installed source to
+# prove the guard argv actually reaches the `sbx run` call site, not just that
+# lib.sh can produce it (covered separately by the printed-note test above).
+tc_setup_source_wires_selfupdate_guard_into_sbx_run() {
+  setup="$(wc_install_payload)"
+  src="$(cat "$setup")"
+  # shellcheck disable=SC2016  # literal source text being grepped for, not command substitution
+  assert_contains "$src" 'sbx run --name "$sbx_name" -- "${update_guard_argv[@]}"' \
+    "the interactive sbx run attach passes the self-update guard argv through"
+}
+
 tc_wizard_creates_three_afk_labels() {
   setup="$(install_with_fixture)"
   WC_ASSUME_YES=1 bash "$setup" >/dev/null 2>&1
