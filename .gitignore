@@ -1,2 +1,16 @@
 tmp/
 .claude/worktrees/
+
+# ── Vendored third-party dev skills (not redistributed) ──────────────────────
+# .agents/skills/ (mirrored as symlinks in .claude/skills/) holds a third-party
+# "engineering skills" pack used only to develop this repo. It is not part of the
+# shipped .whitecastle/ payload and is not ours to redistribute, so it is kept out
+# of version control. The project's OWN skills stay tracked via the negations below.
+.agents/skills/*
+!.agents/skills/kickoff/
+!.agents/skills/pty-driver/
+!.agents/skills/qa-wc/
+.claude/skills/*
+!.claude/skills/kickoff
+!.claude/skills/pty-driver
+!.claude/skills/qa-wc
