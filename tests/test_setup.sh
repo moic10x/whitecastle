@@ -647,7 +647,7 @@ tc_wizard_creates_config_from_example_when_missing() {
 }
 
 # A non-interactive fresh install must NOT silently proceed against config.example's
-# shipped customer-#1 identity: creating the config from config.example blanks
+# shipped example identity: creating the config from config.example blanks
 # REPO_URL/REPO_SLUG, so validation stops the wizard before any mutation (no
 # clone, sandbox, labels, or clock).
 tc_wizard_fresh_install_from_example_stops_before_mutation() {

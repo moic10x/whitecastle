@@ -1,8 +1,8 @@
 # White Castle payload config — copy to `config` and edit per target repo.
 #
-# Filled in with the target repo's real values (my-repo). Copy this file to
-# `config` alongside it and adjust for your own target repo. Sourced by loop.sh
-# as shell, so every value is a plain shell assignment.
+# Pre-filled with example values — copy this file to `config` alongside it and
+# adjust for your own target repo. Sourced by loop.sh as shell, so every value
+# is a plain shell assignment.
 
 # Short slug used in paths and log directories (e.g. ~/.whitecastle/<slug>/,
 # ~/loops/<slug>-base, ~/loops/<slug>-implement).

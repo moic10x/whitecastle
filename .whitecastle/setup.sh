@@ -72,8 +72,7 @@ config_path="$wc_here/config"
 # a fresh install the file does not exist yet — the wizard creates it from
 # config.example before any state is built (ensure_config), and the engine/clock
 # read it thereafter. There is deliberately no config.example fallback: an
-# installation runs against its own repo's values, never the packaged the target repo
-# example.
+# installation runs against its own repo's values, never the packaged config.example.
 
 # launchd StartInterval default: fire a trigger every 30 minutes.
 DEFAULT_CADENCE=1800
@@ -460,7 +459,7 @@ ensure_config() {
       err "config.example not found at $example_path — cannot create $WC_CONFIG"
       exit 1
     fi
-    # config.example ships the target repo's real identity values. Blank REPO_URL and
+    # config.example ships example identity values. Blank REPO_URL and
     # REPO_SLUG in the created copy so a non-interactive fresh install (no tty,
     # collect_config a no-op) stops at validation instead of silently running
     # against the wrong repo; the other defaults (prefixes, agents) are copied

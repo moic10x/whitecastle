@@ -15,7 +15,7 @@
 # The target repo's config path. Both scripts resolve their own location into
 # wc_here before sourcing this lib, so the default is the `config` beside them.
 # There is deliberately no fallback to config.example: an installation runs
-# against its OWN repo's values, never the packaged the target repo example.
+# against its OWN repo's values, never the packaged config.example.
 # shellcheck disable=SC2154  # wc_here is set by the sourcing script
 WC_CONFIG="${WC_CONFIG:-$wc_here/config}"
 

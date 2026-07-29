@@ -66,7 +66,7 @@ set -euo pipefail
 # The engine reads its target repo's config from $WC_CONFIG (default: the
 # `config` installed beside this script) via the shared payload lib. There is
 # deliberately NO fallback to config.example: an installed engine must run
-# against its OWN repo's values, never the packaged the target repo example. A
+# against its OWN repo's values, never the packaged config.example. A
 # missing or unreadable config is a loud, logged BLOCK (block_missing_config),
 # never a silent set -e death.
 wc_here="$(cd "$(dirname "$0")" && pwd)"
