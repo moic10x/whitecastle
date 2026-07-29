@@ -1,5 +1,6 @@
 tmp/
 .claude/worktrees/
+.claude/settings.local.json
 
 # ── Vendored third-party dev skills (not redistributed) ──────────────────────
 # .agents/skills/ (mirrored as symlinks in .claude/skills/) holds a third-party
