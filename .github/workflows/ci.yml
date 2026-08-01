@@ -31,16 +31,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # tests/run.sh's gate 1 is shellcheck, which hard-fails the whole suite
-      # immediately if missing; the payload/harness also need jq (issue #67's
-      # claude JSON sidecar is derived via real jq, deliberately never stubbed)
-      # and envsubst (GNU gettext, used to render prompt templates). All three
-      # already ship on ubuntu-latest, but install whichever is missing rather
-      # than assume the runner image never changes.
-      - name: Ensure shellcheck, jq, and envsubst (gettext) are available
+      # tests/run.sh's gate 1 is shellcheck. Its findings vary by shellcheck
+      # version, so pin one rather than take whatever the runner image ships:
+      # ubuntu-latest's build is older than a typical dev machine's and reports
+      # SC2119 false positives on tests/test_setup.sh's argument-less
+      # wc_install_payload calls, reddening CI over code that is locally clean.
+      # Pinned to the version the suite is developed against — bump
+      # deliberately, in a PR where the new findings can be reviewed.
+      - name: Install pinned shellcheck
+        env:
+          SHELLCHECK_VERSION: v0.11.0
+        run: |
+          url="https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          curl -fsSL --retry 3 "$url" | tar -xJ -C /tmp
+          sudo install -m 0755 "/tmp/shellcheck-${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/shellcheck
+          shellcheck --version
+
+      # The payload/harness also need jq (issue #67's claude JSON sidecar is
+      # derived via real jq, deliberately never stubbed) and envsubst (GNU
+      # gettext, used to render prompt templates). Both already ship on
+      # ubuntu-latest, but install whichever is missing rather than assume the
+      # runner image never changes.
+      - name: Ensure jq and envsubst (gettext) are available
         run: |
           need=()
-          command -v shellcheck >/dev/null 2>&1 || need+=(shellcheck)
           command -v jq >/dev/null 2>&1 || need+=(jq)
           command -v envsubst >/dev/null 2>&1 || need+=(gettext-base)
           if [ "${#need[@]}" -gt 0 ]; then
